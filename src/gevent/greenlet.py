@@ -1,14 +1,9 @@
-# Copyright (c) 2009-2012 Denis Bilenko. See LICENSE for details.
-# cython: auto_pickle=False,embedsignature=True,always_allow_keywords=False
-# pylint:disable=too-many-lines
 from __future__ import absolute_import, print_function, division
 
 from sys import _getframe as sys_getframe
 from sys import exc_info as sys_exc_info
 from weakref import ref as wref
 
-# XXX: How to get cython to let us rename this as RawGreenlet
-# like we prefer?
 from greenlet import greenlet
 from greenlet import GreenletExit
 
@@ -37,25 +32,12 @@ __all__ = [
 ]
 
 
-# In Cython, we define these as 'cdef inline' functions. The
-# compilation unit cannot have a direct assignment to them (import
-# is assignment) without generating a 'lvalue is not valid target'
-# error.
 locals()['getcurrent'] = __import__('greenlet').getcurrent
 locals()['greenlet_init'] = lambda: None
 locals()['Waiter'] = _waiter.Waiter
-# With Cython, this raises a TypeError if the parent is *not*
-# the hub (SwitchOutGreenletWithLoop); in pure-Python, we will
-# very likely get an AttributeError immediately after when we access `loop`;
-# The TypeError message is more informative on Python 2.
-# This must ONLY be called when we know that `s` is not None and is in fact a greenlet
-# object (e.g., when called on `self`)
 locals()['get_my_hub'] = lambda s: s.parent
-# This must also ONLY be called when we know that S is not None and is in fact a greenlet
-# object (including the result of getcurrent())
 locals()['get_generic_parent'] = lambda s: s.parent
 
-# Frame access
 locals()['Gevent_PyFrame_GetCode'] = lambda frame: frame.f_code
 locals()['Gevent_PyFrame_GetLineNumber'] = lambda frame: frame.f_lineno
 locals()['Gevent_PyFrame_GetBack'] = lambda frame: frame.f_back
@@ -67,11 +49,6 @@ if _PYPY:
 
 
 class SpawnedLink(object):
-    """
-    A wrapper around link that calls it in another greenlet.
-
-    Can be called only from main loop.
-    """
     __slots__ = ['callback']
 
     def __init__(self, callback):
@@ -101,10 +78,6 @@ class SpawnedLink(object):
 
 
 class SuccessSpawnedLink(SpawnedLink):
-    """A wrapper around link that calls it in another greenlet only if source succeed.
-
-    Can be called only from main loop.
-    """
     __slots__ = []
 
     def __call__(self, source):
@@ -113,10 +86,6 @@ class SuccessSpawnedLink(SpawnedLink):
 
 
 class FailureSpawnedLink(SpawnedLink):
-    """A wrapper around link that calls it in another greenlet only if source failed.
-
-    Can be called only from main loop.
-    """
     __slots__ = []
 
     def __call__(self, source):
@@ -132,22 +101,12 @@ class _Frame(object):
         self.f_back = None
         self.f_lineno = 0
 
-    @property
-    def f_globals(self):
-        return None
 
 
 def _extract_stack(limit):
     try:
         frame = sys_getframe()
     except ValueError:
-        # In certain embedded cases that directly use the Python C api
-        # to call Greenlet.spawn (e.g., uwsgi) this can raise
-        # `ValueError: call stack is not deep enough`. This is because
-        # the Cython stack frames for Greenlet.spawn ->
-        # Greenlet.__init__ -> _extract_stack are all on the C level,
-        # not the Python level.
-        # See https://github.com/gevent/gevent/issues/1212
         frame = None
 
     newest_Frame = None
@@ -156,9 +115,6 @@ def _extract_stack(limit):
     while limit and frame is not None:
         limit -= 1
         older_Frame = _Frame()
-        # Arguments are always passed to the constructor as Python objects,
-        # meaning we wind up boxing the f_lineno just to unbox it if we pass it.
-        # It's faster to simply assign once the object is created.
         older_Frame.f_code = Gevent_PyFrame_GetCode(frame)  # pylint:disable=undefined-variable
         older_Frame.f_lineno = Gevent_PyFrame_GetLineNumber(frame) # pylint:disable=undefined-variable
         if newer_Frame is not None:
@@ -175,14 +131,9 @@ def _extract_stack(limit):
 _greenlet__init__ = greenlet.__init__
 
 class Greenlet(greenlet):
-    """
-    A light-weight cooperatively-scheduled execution unit.
-    """
-    # pylint:disable=too-many-public-methods,too-many-instance-attributes
 
     spawning_stack_limit = 10
 
-    # pylint:disable=keyword-arg-before-vararg,super-init-not-called
     def __init__(self, run=None, *args, **kwargs):
         """
         :param args: The arguments passed to the ``run`` function.
@@ -212,52 +163,18 @@ class Greenlet(greenlet):
            no timeout). If the body of the suite raises an exception, the greenlet is
            :meth:`killed <kill>` with the default arguments and not joined in that case.
         """
-        # The attributes are documented in the .rst file
 
-        # greenlet.greenlet(run=None, parent=None)
-        # Calling it with both positional arguments instead of a keyword
-        # argument (parent=get_hub()) speeds up creation of this object ~30%:
-        # python -m timeit -s 'import gevent' 'gevent.Greenlet()'
-        # Python 3.5: 2.70usec with keywords vs 1.94usec with positional
-        # Python 3.4: 2.32usec with keywords vs 1.74usec with positional
-        # Python 3.3: 2.55usec with keywords vs 1.92usec with positional
-        # Python 2.7: 1.73usec with keywords vs 1.40usec with positional
 
-        # Timings taken Feb 21 2018 prior to integration of #755
-        # python -m perf timeit -s 'import gevent' 'gevent.Greenlet()'
-        # 3.6.4       : Mean +- std dev: 1.08 us +- 0.05 us
-        # 2.7.14      : Mean +- std dev: 1.44 us +- 0.06 us
-        # PyPy2 5.10.0: Mean +- std dev: 2.14 ns +- 0.08 ns
 
-        # After the integration of spawning_stack, spawning_greenlet,
-        # and spawn_tree_locals on that same date:
-        # 3.6.4       : Mean +- std dev: 8.92 us +- 0.36 us ->  8.2x
-        # 2.7.14      : Mean +- std dev: 14.8 us +- 0.5 us  -> 10.2x
-        # PyPy2 5.10.0: Mean +- std dev: 3.24 us +- 0.17 us ->  1.5x
 
-        # Compiling with Cython gets us to these numbers:
-        # 3.6.4        : Mean +- std dev: 3.63 us +- 0.14 us
-        # 2.7.14       : Mean +- std dev: 3.37 us +- 0.20 us
-        # PyPy2 5.10.0 : Mean +- std dev: 4.44 us +- 0.28 us
 
-        # Switching to reified frames and some more tuning gets us here:
-        # 3.7.2        : Mean +- std dev: 2.53 us +- 0.15 us
-        # 2.7.16       : Mean +- std dev: 2.35 us +- 0.12 us
-        # PyPy2 7.1    : Mean +- std dev: 11.6 us +- 0.4 us
 
-        # Compared to the released 1.4 (tested at the same time):
-        # 3.7.2        : Mean +- std dev: 3.21 us +- 0.32 us
-        # 2.7.16       : Mean +- std dev: 3.11 us +- 0.19 us
-        # PyPy2 7.1    : Mean +- std dev: 12.3 us +- 0.8 us
 
         _greenlet__init__(self, None, get_hub())
 
         if run is not None:
             self._run = run
 
-        # If they didn't pass a callable at all, then they must
-        # already have one. Note that subclassing to override the run() method
-        # itself has never been documented or supported.
         if not callable(self._run):
             raise TypeError("The run argument or self._run must be callable")
 
@@ -265,14 +182,6 @@ class Greenlet(greenlet):
         self.kwargs = kwargs
         self.value = None
 
-        #: An event, such as a timer or a callback that fires. It is established in
-        #: start() and start_later() as those two objects, respectively.
-        #: Once this becomes non-None, the Greenlet cannot be started again. Conversely,
-        #: kill() and throw() check for non-None to determine if this object has ever been
-        #: scheduled for starting. A placeholder _cancelled_start_event is assigned by them to prevent
-        #: the greenlet from being started in the future, if necessary.
-        #: In the usual case, this transitions as follows: None -> event -> _start_completed_event.
-        #: A value of None means we've never been started.
         self._start_event = None
 
         self._notifier = None
@@ -280,9 +189,6 @@ class Greenlet(greenlet):
         self._links = []
         self._ident = None
 
-        # Initial state: None.
-        # Completed successfully: (None, None, None)
-        # Failed with exception: (t, v, dump_traceback(tb)))
         self._exc_info = None
 
         if GEVENT_CONFIG.track_greenlet_tree:
@@ -293,195 +199,57 @@ class Greenlet(greenlet):
             except AttributeError:
                 self.spawn_tree_locals = {}
                 if get_generic_parent(spawner) is not None: # pylint:disable=undefined-variable
-                    # The main greenlet has no parent.
-                    # Its children get separate locals.
                     spawner.spawn_tree_locals = self.spawn_tree_locals
 
             self.spawning_stack = _extract_stack(self.spawning_stack_limit)
-            # Don't copy the spawning greenlet's
-            # '_spawning_stack_frames' into ours. That's somewhat
-            # confusing, and, if we're not careful, a deep spawn tree
-            # can lead to excessive memory usage (an infinite spawning
-            # tree could lead to unbounded memory usage without care
-            # --- see https://github.com/gevent/gevent/issues/1371)
-            # The _spawning_stack_frames may be cleared out later if we access spawning_stack
         else:
-            # None is the default for all of these in Cython, but we
-            # need to declare them for pure-Python mode.
             self.spawning_greenlet = None
             self.spawn_tree_locals = None
             self.spawning_stack = None
 
-    def _get_minimal_ident(self):
-        # Helper function for cython, to allow typing `reg` and making a
-        # C call to get_ident.
-
-        # If we're being accessed from a hub different than the one running
-        # us, aka get_hub() is not self.parent, then calling hub.ident_registry.get_ident()
-        # may be quietly broken: it's not thread safe.
-        # If our parent is no longer the hub for whatever reason, this will raise a
-        # AttributeError or TypeError.
-        hub = get_my_hub(self) # pylint:disable=undefined-variable
-
-        reg = hub.ident_registry
-        return reg.get_ident(self)
 
     @property
     def minimal_ident(self):
-        """
-        A small, unique non-negative integer that identifies this object.
-
-        This is similar to :attr:`threading.Thread.ident` (and `id`)
-        in that as long as this object is alive, no other greenlet *in
-        this hub* will have the same id, but it makes a stronger
-        guarantee that the assigned values will be small and
-        sequential. Sometime after this object has died, the value
-        will be available for reuse.
-
-        To get ids that are unique across all hubs, combine this with
-        the hub's (``self.parent``) ``minimal_ident``.
-
-        Accessing this property from threads other than the thread running
-        this greenlet is not defined.
-
-        .. versionadded:: 1.3a2
-
-        """
-        # Not @Lazy, implemented manually because _ident is in the structure
-        # of the greenlet for fast access
-        if self._ident is None:
-            self._ident = self._get_minimal_ident()
-        return self._ident
+        pass
 
     @readproperty
     def name(self):
-        """
-        The greenlet name. By default, a unique name is constructed using
-        the :attr:`minimal_ident`. You can assign a string to this
-        value to change it. It is shown in the `repr` of this object if it
-        has been assigned to or if the `minimal_ident` has already been generated.
-
-        .. versionadded:: 1.3a2
-        .. versionchanged:: 1.4
-           Stop showing generated names in the `repr` when the ``minimal_ident``
-           hasn't been requested. This reduces overhead and may be less confusing,
-           since ``minimal_ident`` can get reused.
-        """
-        return 'Greenlet-%d' % (self.minimal_ident,)
+        pass
 
     def _raise_exception(self):
         reraise(*self.exc_info)
 
     @property
     def loop(self):
-        # needed by killall
         hub = get_my_hub(self) # pylint:disable=undefined-variable
         return hub.loop
 
     def __bool__(self):
         return self._start_event is not None and self._exc_info is None
 
-    ### Lifecycle
 
     if _PYPY:
-        # oops - pypy's .dead relies on __nonzero__ which we overriden above
         @property
         def dead(self):
-            "Boolean indicating that the greenlet is dead and will not run again."
-            # pylint:disable=no-member
-            if self._greenlet__main:
-                return False
-            if getcurrent() is self: # pylint:disable=undefined-variable
-                return False
-            if self.__start_cancelled_by_kill() or self.__started_but_aborted():
-                return True
-
-            return self._greenlet__started and not _continulet.is_pending(self)
+            pass
     else:
         @property
         def dead(self):
-            """
-            Boolean indicating that the greenlet is dead and will not run again.
+            pass
 
-            This is true if:
 
-            1. We were never started, but were :meth:`killed <kill>`
-               immediately after creation (not possible with :meth:`spawn`); OR
-            2. We were started, but were killed before running; OR
-            3. We have run and terminated (by raising an exception out of the
-               started function or by reaching the end of the started function).
-            """
-            # The currently running greenlet cannot be dead. This guard is
-            # needed because __started_but_aborted() can return a false True
-            # during the bootstrap phase: the event loop sets the start
-            # callback's pending to False before invoking the callback (which
-            # does the C-level switch), but run() only sets _start_event =
-            # _start_completed_event after the switch completes. During that
-            # window __started_but_aborted() incorrectly concludes the
-            # greenlet was aborted.
-            if getcurrent() is self: # pylint:disable=undefined-variable
-                return False
-            return (
-                self.__start_cancelled_by_kill()
-                or self.__started_but_aborted()
-                or greenlet.dead.__get__(self)
-            )
 
-    def __never_started_or_killed(self):
-        return self._start_event is None
 
-    def __start_pending(self):
-        return (
-            self._start_event is not None
-            and (self._start_event.pending or getattr(self._start_event, 'active', False))
-        )
 
-    def __start_cancelled_by_kill(self):
-        return self._start_event is _cancelled_start_event
-
-    def __start_completed(self):
-        return self._start_event is _start_completed_event
-
-    def __started_but_aborted(self):
-        return (
-            not self.__never_started_or_killed() # we have been started or killed
-            and not self.__start_cancelled_by_kill() # we weren't killed, so we must have been started
-            and not self.__start_completed() # the start never completed
-            and not self.__start_pending() # and we're not pending, so we must have been aborted
-        )
 
     def __cancel_start(self):
         if self._start_event is None:
-            # prevent self from ever being started in the future
             self._start_event = _cancelled_start_event
-        # cancel any pending start event
-        # NOTE: If this was a real pending start event, this will leave a
-        # "dangling" callback/timer object in the hub.loop.callbacks list;
-        # depending on where we are in the event loop, it may even be in a local
-        # variable copy of that list (in _run_callbacks). This isn't a problem,
-        # except for the leak-tests.
         self._start_event.stop()
         self._start_event.close()
 
     def __handle_death_before_start(self, args):
-        # args is (t, v, tb) or simply t or v.
-        # The last two cases are transformed into (t, v, None);
-        # if the single argument is an exception type, a new instance
-        # is created; if the single argument is not an exception type and also
-        # not an exception, it is wrapped in a BaseException (this is not
-        # documented, but should result in better behaviour in the event of a
-        # user error---instead of silently printing something to stderr, we still
-        # kill the greenlet).
         if self._exc_info is None and self.dead:
-            # the greenlet was never switched to before and it will
-            # never be; _report_error was not called, the result was
-            # not set, and the links weren't notified. Let's do it
-            # here.
-            #
-            # checking that self.dead is true is essential, because
-            # throw() does not necessarily kill the greenlet (if the
-            # exception raised by throw() is caught somewhere inside
-            # the greenlet).
             if len(args) == 1:
                 arg = args[0]
                 if isinstance(arg, type) and issubclass(arg, BaseException):
@@ -491,15 +259,10 @@ class Greenlet(greenlet):
             elif not args:
                 args = (GreenletExit, GreenletExit(), None)
             if not issubclass(args[0], BaseException):
-                # Random non-type, non-exception arguments.
                 args = (BaseException, BaseException(args), None)
             assert issubclass(args[0], BaseException)
             self.__report_error(args)
 
-    @property
-    def started(self):
-        # DEPRECATED
-        return bool(self)
 
     def ready(self):
         """
@@ -528,9 +291,6 @@ class Greenlet(greenlet):
 
     def __repr__(self):
         classname = self.__class__.__name__
-        # If no name has been assigned, don't generate one, including a minimal_ident,
-        # if not necessary. This reduces the use of weak references and associated
-        # overhead.
         if 'name' not in self.__dict__ and self._ident is None:
             name = ' '
         else:
@@ -542,41 +302,10 @@ class Greenlet(greenlet):
         return result + '>'
 
 
-    def _formatinfo(self):
-        info = self._formatted_info
-        if info is not None:
-            return info
-
-        # Are we running an arbitrary function provided to the constructor,
-        # or did a subclass override _run?
-        func = self._run
-        im_self = getattr(func, '__self__', None)
-        if im_self is self:
-            funcname = '_run'
-        elif im_self is not None:
-            funcname = repr(func)
-        else:
-            funcname = getattr(func, '__name__', '') or repr(func)
-
-        result = funcname
-        args = []
-        if self.args:
-            args = [repr(x)[:50] for x in self.args]
-        if self.kwargs:
-            args.extend(['%s=%s' % (key, repr(value)[:50]) for (key, value) in self.kwargs.items()])
-        if args:
-            result += '(' + ', '.join(args) + ')'
-        # it is important to save the result here, because once the greenlet exits '_run' attribute will be removed
-        self._formatted_info = result
-        return result
 
     @property
     def exception(self):
-        """
-        Holds the exception instance raised by the function if the
-        greenlet has finished with an error. Otherwise ``None``.
-        """
-        return self._exc_info[1] if self._exc_info is not None else None
+        pass
 
     @property
     def exc_info(self):
@@ -593,7 +322,6 @@ class Greenlet(greenlet):
             return (
                 ei[0],
                 ei[1],
-                # The pickled traceback may be None if we couldn't pickle it.
                 load_traceback(ei[2]) if ei[2] else None
             )
 
@@ -611,10 +339,6 @@ class Greenlet(greenlet):
 
         try:
             if not self.dead:
-                # Prevent switching into a greenlet *at all* if we had never
-                # started it. Usually this is the same thing that happens by throwing,
-                # but if this is done from the hub with nothing else running, prevents a
-                # LoopExit.
                 greenlet.throw(self, *args)
         finally:
             self.__handle_death_before_start(args)
@@ -641,39 +365,11 @@ class Greenlet(greenlet):
 
     @staticmethod
     def add_spawn_callback(callback):
-        """
-        add_spawn_callback(callback) -> None
-
-        Set up a *callback* to be invoked when :class:`Greenlet` objects
-        are started.
-
-        The invocation order of spawn callbacks is unspecified.  Adding the
-        same callback more than one time will not cause it to be called more
-        than once.
-
-        .. versionadded:: 1.4.0
-        """
-        global _spawn_callbacks
-        if _spawn_callbacks is None:  # pylint:disable=used-before-assignment
-            _spawn_callbacks = set()
-        _spawn_callbacks.add(callback)
+        pass
 
     @staticmethod
     def remove_spawn_callback(callback):
-        """
-        remove_spawn_callback(callback) -> None
-
-        Remove *callback* function added with :meth:`Greenlet.add_spawn_callback`.
-        This function will not fail if *callback* has been already removed or
-        if *callback* was never added.
-
-        .. versionadded:: 1.4.0
-        """
-        global _spawn_callbacks
-        if _spawn_callbacks is not None:
-            _spawn_callbacks.discard(callback)
-            if not _spawn_callbacks:
-                _spawn_callbacks = None
+        pass
 
     @classmethod
     def spawn(cls, *args, **kwargs):
@@ -717,7 +413,6 @@ class Greenlet(greenlet):
         return g
 
     def _maybe_kill_before_start(self, exception):
-        # Helper for Greenlet.kill(), and also for killall()
         self.__cancel_start()
         self.__free()
         dead = self.dead
@@ -821,11 +516,6 @@ class Greenlet(greenlet):
             finally:
                 t.cancel()
         except:
-            # unlinking in 'except' instead of finally is an optimization:
-            # if switch occurred normally then link was already removed in _notify_links
-            # and there's no need to touch the links set.
-            # Note, however, that if "Invalid switch" assert was removed and invalid switch
-            # did happen, the link would remain, causing another invalid switch later in this greenlet.
             self.unlink(switch)
             raise
 
@@ -886,8 +576,6 @@ class Greenlet(greenlet):
             self.__report_result(exc_info[1])
             return
 
-        # Depending on the error, we may not be able to pickle it.
-        # In particular, RecursionError can be a problem.
         try:
             tb = dump_traceback(exc_info[2])
         except: # pylint:disable=bare-except
@@ -919,10 +607,6 @@ class Greenlet(greenlet):
 
     def __free(self):
         try:
-            # It seems that Cython 0.29.13 sometimes miscompiles
-            # self.__dict__.pop('_run', None) ? When we moved this out of the
-            # inline finally: block in run(), we started getting strange
-            # exceptions from places that subclassed Greenlet.
             del self._run
         except AttributeError:
             pass
@@ -939,12 +623,8 @@ class Greenlet(greenlet):
             passed to the constructor, the spawned greenlet would later
             fail with an AttributeError.
         """
-        # We usually override this in __init__
-        # pylint: disable=method-hidden
         return
 
-    def has_links(self):
-        return len(self._links)
 
     def rawlink(self, callback):
         """
@@ -980,9 +660,6 @@ class Greenlet(greenlet):
         The *callback* will be called even if linked after the greenlet
         is already ready().
         """
-        # XXX: Is the redefinition of SpawnedLink supposed to just be an
-        # optimization, or do people use it? It's not documented
-        # pylint:disable=redefined-outer-name
         self.rawlink(SpawnedLink(callback))
 
     def unlink(self, callback):
@@ -1001,30 +678,14 @@ class Greenlet(greenlet):
         del self._links[:]
 
     def link_value(self, callback, SpawnedLink=SuccessSpawnedLink):
-        """
-        Like :meth:`link` but *callback* is only notified when the greenlet
-        has completed successfully.
-        """
-        # pylint:disable=redefined-outer-name
-        self.link(callback, SpawnedLink=SpawnedLink)
+        pass
 
     def link_exception(self, callback, SpawnedLink=FailureSpawnedLink):
-        """
-        Like :meth:`link` but *callback* is only notified when the
-        greenlet dies because of an unhandled exception.
-        """
-        # pylint:disable=redefined-outer-name
-        self.link(callback, SpawnedLink=SpawnedLink)
+        pass
 
     def _notify_links(self):
         while self._links:
-            # Early links are allowed to remove later links
-            # before we get to them, and they're also allowed to
-            # add new links, so we have to be careful about iterating.
 
-            # We don't expect this list to be very large, so the time spent
-            # manipulating it should be small. a deque is probably not justified.
-            # Cython has optimizations to transform this into a memmove anyway.
             link = self._links.pop(0)
             try:
                 link(self)
@@ -1051,8 +712,6 @@ _cancelled_start_event = _dummy_event()
 _start_completed_event = _dummy_event()
 
 
-# This is *only* called as a callback from the hub via Greenlet.kill(),
-# and its first argument is the Greenlet. So we can be sure about the types.
 def _kill(glet, exception, waiter):
     try:
         if isinstance(exception, tuple) and len(exception) == 3:
@@ -1060,7 +719,6 @@ def _kill(glet, exception, waiter):
         else:
             glet.throw(exception)
     except: # pylint:disable=bare-except, undefined-variable
-        # XXX do we need this here?
         get_my_hub(glet).handle_error(glet, *sys_exc_info())
     if waiter is not None:
         waiter.switch(None)
@@ -1095,26 +753,8 @@ def joinall(greenlets, timeout=None, raise_error=False, count=None):
     return done
 
 
-def _killall3(greenlets, exception, waiter):
-    diehards = []
-    for g in greenlets:
-        if not g.dead:
-            try:
-                g.throw(exception)
-            except: # pylint:disable=bare-except, undefined-variable
-                get_my_hub(g).handle_error(g, *sys_exc_info())
-            if not g.dead:
-                diehards.append(g)
-    waiter.switch(diehards)
 
 
-def _killall(greenlets, exception):
-    for g in greenlets:
-        if not g.dead:
-            try:
-                g.throw(exception)
-            except: # pylint:disable=bare-except, undefined-variable
-                get_my_hub(g).handle_error(g, *sys_exc_info())
 
 
 def _call_spawn_callbacks(gr):
@@ -1163,13 +803,6 @@ def killall(greenlets, exception=GreenletExit, block=True, timeout=None):
 
     need_killed = []
     for glet in greenlets:
-        # Quick pass through to prevent any greenlet from
-        # actually being switched to if it hasn't already.
-        # (Previously we called ``list(greenlets)`` so we're still
-        # linear.)
-        #
-        # We don't use glet.kill() here because we don't want to schedule
-        # any callbacks in the loop; we're about to handle that more directly.
         try:
             cancel = glet._maybe_kill_before_start
         except AttributeError:

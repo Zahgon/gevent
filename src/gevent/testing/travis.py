@@ -1,6 +1,4 @@
 # -*- coding: utf-8 -*-
-# Support functions for travis
-# See https://github.com/travis-ci/travis-rubies/blob/9f7962a881c55d32da7c76baefc58b89e3941d91/build.sh
 
 from __future__ import absolute_import
 from __future__ import division
@@ -11,9 +9,6 @@ import sys
 
 commands = {}
 
-def command(func):
-    commands[func.__name__] = lambda: func(*sys.argv[2:])
-    return func
 
 @command
 def fold_start(name, msg):

@@ -1,41 +1,3 @@
-# Copyright (c) 2009-2012 Denis Bilenko. See LICENSE for details.
-# copyright (c) 2018 gevent
-# cython: auto_pickle=False,embedsignature=True,always_allow_keywords=False
-"""
-Synchronized queues.
-
-The :mod:`gevent.queue` module implements multi-producer, multi-consumer queues
-that work across greenlets, with the API similar to the classes found in the
-standard :mod:`Queue` and :class:`multiprocessing <multiprocessing.Queue>` modules.
-
-The classes in this module implement the iterator protocol. Iterating
-over a queue means repeatedly calling :meth:`get <Queue.get>` until
-:meth:`get <Queue.get>` returns ``StopIteration`` (specifically that
-class, not an instance or subclass).
-
-    >>> import gevent.queue
-    >>> queue = gevent.queue.Queue()
-    >>> queue.put(1)
-    >>> queue.put(2)
-    >>> queue.put(StopIteration)
-    >>> for item in queue:
-    ...    print(item)
-    1
-    2
-
-.. versionchanged:: 1.0
-       ``Queue(0)`` now means queue of infinite size, not a channel. A :exc:`DeprecationWarning`
-       will be issued with this argument.
-
-.. versionchanged:: 25.4.1
-   :class:`Queue` was renamed to :class:`SimpleQueue`, while :class:`JoinableQueue` was
-   renamed to :class:`Queue` (`JoinableQueue` remains a backwards compatible alias).
-   This adds the ability to ``join()`` all queues, like the standard library.
-
-   Previously ``SimpleQueue`` was an alias for the undocumented Python
-   implementation ``queue._PySimpleQueue``; now it is gevent's own implementation.
-   This ensures that it is cooperative even without monkey-patching.
-"""
 
 
 import sys
@@ -46,9 +8,6 @@ import collections
 import types
 
 import queue as __queue__
-# We re-export these exceptions to client modules.
-# But we also want fast access to them from Cython with a cdef,
-# and we do that with the _ definition.
 _Full = Full = __queue__.Full
 _Empty = Empty = __queue__.Empty
 
@@ -66,21 +25,15 @@ if hasattr(__queue__, 'ShutDown'): # New in 3.13
     __imports__.append('ShutDown')
 else:
     class ShutDown(Exception):
-        """
-        gevent extension for Python versions less than 3.13
-        """
+        pass
     __extensions__.append('ShutDown')
 
 
 __all__ += (__implements__ + __extensions__ + __imports__)
 
 
-# pylint 2.0.dev2 things collections.dequeue.popleft() doesn't return
-# pylint:disable=assignment-from-no-return
 
 def _safe_remove(deq, item):
-    # For when the item may have been removed by
-    # Queue._unlock
     try:
         deq.remove(item)
     except ValueError:
@@ -92,7 +45,6 @@ locals()['getcurrent'] = __import__('greenlet').getcurrent
 locals()['greenlet_init'] = lambda: None
 
 class ItemWaiter(Waiter): # pylint:disable=undefined-variable
-    # pylint:disable=assigning-non-slot
     __slots__ = (
         'item',
         'queue',
@@ -111,33 +63,6 @@ class ItemWaiter(Waiter): # pylint:disable=undefined-variable
 
 
 class SimpleQueue(object):
-    """
-    Create a queue object with a given maximum size.
-
-    If *maxsize* is less than or equal to zero or ``None``, the queue
-    size is infinite.
-
-    Queues have a ``len`` equal to the number of items in them (the :meth:`qsize`),
-    but in a boolean context they are always True.
-
-    .. versionchanged:: 1.1b3
-       Queues now support :func:`len`; it behaves the same as :meth:`qsize`.
-    .. versionchanged:: 1.1b3
-       Multiple greenlets that block on a call to :meth:`put` for a full queue
-       will now be awakened to put their items into the queue in the order in which
-       they arrived. Likewise, multiple greenlets that block on a call to :meth:`get` for
-       an empty queue will now receive items in the order in which they blocked. An
-       implementation quirk under CPython *usually* ensured this was roughly the case
-       previously anyway, but that wasn't the case for PyPy.
-    .. versionchanged:: 24.10.1
-       Implement the ``shutdown`` methods from Python 3.13.
-    .. versionchanged:: 25.4.1
-       Renamed from ``Queue`` to ``SimpleQueue`` to better match the standard library.
-       While this class no longer has a ``shutdown`` method, the new ``Queue`` class
-       (previously ``JoinableQueue``) continues to have it.
-    .. versionchanged:: 25.4.2
-       Make this class subscriptable.
-    """
 
     __slots__ = (
         '_maxsize',
@@ -163,18 +88,6 @@ class SimpleQueue(object):
             maxsize = None
 
         self._maxsize = maxsize if maxsize is not None else -1
-        # Explicitly maintain order for getters and putters that block
-        # so that callers can consistently rely on getting things out
-        # in the apparent order they went in. This was once required by
-        # imap_unordered. Previously these were set() objects, and the
-        # items put in the set have default hash() and eq() methods;
-        # under CPython, since new objects tend to have increasing
-        # hash values, this tended to roughly maintain order anyway,
-        # but that's not true under PyPy. An alternative to a deque
-        # (to avoid the linear scan of remove()) might be an
-        # OrderedDict, but it's 2.7 only; we don't expect to have so
-        # many waiters that removing an arbitrary element is a
-        # bottleneck, though.
         self.getters = collections.deque()
         self.putters = collections.deque()
         self.hub = get_hub()
@@ -183,23 +96,10 @@ class SimpleQueue(object):
 
         self.queue = None
         if items:
-            # The *items* argument is unique to gevent, not in the
-            # stdlib. So when we monkey-patch ourself in, we won't
-            # expect to get called with that argument. To be compatible with
-            # stdlib subclasses that define ``def _init(self, maxsize)``
-            # detect this case and call with the same signature.
             self._init(maxsize, items)
         else:
             self._init(maxsize)
 
-    # The stdlib queue class defines four bottleneck methods that
-    # subclasses override, we want to try to support them as
-    # best we can:
-    #
-    # * _init to initialize the queue attribute
-    # * _qsize to count the elements
-    # *_put to add an item
-    # *_get to remove and return an item.
 
     def _init(self, maxsize, items=()): # pylint: disable=unused-argument
         self.queue = self._create_queue(items)
@@ -216,20 +116,8 @@ class SimpleQueue(object):
     def _create_queue(self, items=()):
         return collections.deque(items)
 
-    def _peek(self):
-        return self.queue[0]
 
-    @property
-    def maxsize(self):
-        return self._maxsize if self._maxsize > 0 else None
 
-    @maxsize.setter
-    def maxsize(self, nv):
-        # QQQ make maxsize into a property with setter that schedules unlock if necessary
-        if nv is None or nv <= 0:
-            self._maxsize = -1
-        else:
-            self._maxsize = nv
 
     def copy(self):
         return type(self)(self.maxsize, self.queue)
@@ -240,19 +128,6 @@ class SimpleQueue(object):
     def __str__(self):
         return '<%s%s>' % (type(self).__name__, self._format())
 
-    def _format(self):
-        result = []
-        if self.maxsize is not None:
-            result.append('maxsize=%r' % (self.maxsize, ))
-        if getattr(self, 'queue', None):
-            result.append('queue=%r' % (self.queue, ))
-        if self.getters:
-            result.append('getters[%s]' % len(self.getters))
-        if self.putters:
-            result.append('putters[%s]' % len(self.putters))
-        if result:
-            return ' ' + ' '.join(result)
-        return ''
 
     def qsize(self):
         """Return the size of the queue."""
@@ -281,8 +156,7 @@ class SimpleQueue(object):
         return True
 
     def empty(self):
-        """Return ``True`` if the queue is empty, ``False`` otherwise."""
-        return not self.qsize()
+        pass
 
     def full(self):
         """Return ``True`` if the queue is full, ``False`` otherwise.
@@ -310,8 +184,6 @@ class SimpleQueue(object):
         if self.is_shutdown:
             raise ShutDown
         if self._maxsize == -1 or self.qsize() < self._maxsize:
-            # there's a free slot, put an item right away.
-            # For compatibility with CPython, verify that the timeout is non-negative.
             if block and timeout is not None and timeout < 0:
                 raise ValueError("'timeout' must be a non-negative number")
             self._put(item)
@@ -320,8 +192,6 @@ class SimpleQueue(object):
             return
 
         if self.hub is getcurrent(): # pylint:disable=undefined-variable
-            # We're in the mainloop, so we cannot wait; we can switch to other greenlets though.
-            # Check if possible to get a free slot in the queue.
             while self.getters and self.qsize() and self.qsize() >= self._maxsize:
                 getter = self.getters.popleft()
                 getter.switch(getter)
@@ -348,18 +218,9 @@ class SimpleQueue(object):
         raise Full
 
     def put_nowait(self, item):
-        """Put an item into the queue without blocking.
-
-        Only enqueue the item if a free slot is immediately available.
-        Otherwise raise the :class:`Full` exception.
-        """
-        self.put(item, False)
+        pass
 
     def __get_or_peek(self, method, block, timeout):
-        # Internal helper method. The `method` should be either
-        # self._get when called from self.get() or self._peek when
-        # called from self.peek(). Call this after the initial check
-        # to see if there are items in the queue.
 
         if self.is_shutdown:
             raise ShutDown
@@ -367,26 +228,13 @@ class SimpleQueue(object):
         if block and timeout is not None and timeout < 0:
             raise ValueError("'timeout' must be a non-negative number")
         if self.hub is getcurrent(): # pylint:disable=undefined-variable
-            # special case to make get_nowait() or peek_nowait() runnable in the mainloop greenlet
-            # there are no items in the queue; try to fix the situation by unlocking putters
             while self.putters:
-                # Note: get() used popleft(), peek used pop(); popleft
-                # is almost certainly correct.
                 self.putters.popleft().put_and_switch()
                 if self.qsize():
                     return method()
             raise Empty
 
         if not block:
-            # We can't block, we're not the hub, and we have nothing
-            # to return. No choice but to raise the Empty exception.
-            #
-            # CAUTION: Calling ``q.get(False)`` in a tight loop won't
-            # work like it does in CPython where it should eventually
-            # let another thread make progress, because there's never
-            # a chance to switch greenlets here. We don't sleep()
-            # to enforce that, as that would be a significant behaviour
-            # change.
             raise Empty
 
         waiter = Waiter() # pylint:disable=undefined-variable
@@ -422,56 +270,14 @@ class SimpleQueue(object):
         return self.__get_or_peek(self._get, block, timeout)
 
     def get_nowait(self):
-        """Remove and return an item from the queue without blocking.
-
-        Only get an item if one is immediately available. Otherwise
-        raise the :class:`Empty` exception.
-        """
-        return self.get(False)
+        pass
 
     def peek(self, block=True, timeout=None):
-        """Return an item from the queue without removing it.
-
-        If optional args *block* is true and *timeout* is ``None`` (the default),
-        block if necessary until an item is available. If *timeout* is a positive number,
-        it blocks at most *timeout* seconds and raises the :class:`Empty` exception
-        if no item was available within that time. Otherwise (*block* is false), return
-        an item if one is immediately available, else raise the :class:`Empty` exception
-        (*timeout* is ignored in that case).
-        """
-        if self.qsize():
-            # This doesn't schedule an unlock like get() does because we're not
-            # actually making any space.
-            return self._peek()
-
-        return self.__get_or_peek(self._peek, block, timeout)
+        pass
 
     def peek_nowait(self):
-        """Return an item from the queue without blocking.
+        pass
 
-        Only return an item if one is immediately available. Otherwise
-        raise the :class:`Empty` exception.
-        """
-        return self.peek(False)
-
-    def _unlock(self):
-        while True:
-            repeat = False
-            if self.putters and (self._maxsize == -1 or self.qsize() < self._maxsize):
-                repeat = True
-                try:
-                    putter = self.putters.popleft()
-                    self._put(putter.item)
-                except: # pylint:disable=bare-except
-                    putter.throw(*sys.exc_info())
-                else:
-                    putter.switch(putter)
-            if self.getters and self.qsize():
-                repeat = True
-                getter = self.getters.popleft()
-                getter.switch(getter)
-            if not repeat:
-                return
 
     def _schedule_unlock(self):
         if not self._event_unlock:
@@ -488,14 +294,6 @@ class SimpleQueue(object):
 
 
 class Queue(SimpleQueue):
-    """
-    A subclass of :class:`SimpleQueue` that additionally has
-    :meth:`task_done` and :meth:`join` methods.
-
-    .. versionchanged:: 25.4.1
-       Renamed from ``JoinablQueue`` to simply ``Queue`` to better
-       match the capability of the standard library :class:`queue.Queue`.
-    """
 
     __slots__ = (
         '_cond',
@@ -529,11 +327,6 @@ class Queue(SimpleQueue):
     def copy(self):
         return type(self)(self.maxsize, self.queue, self.unfinished_tasks)
 
-    def _format(self):
-        result = SimpleQueue._format(self)
-        if self.unfinished_tasks:
-            result += ' tasks=%s _cond=%s' % (self.unfinished_tasks, self._cond)
-        return result
 
     def _put(self, item):
         SimpleQueue._put(self, item)
@@ -608,13 +401,9 @@ class Queue(SimpleQueue):
             self.get()
             self.task_done()
 
-#: .. versionchanged:: 25.4.1
-#:  Now a BWC alias
 JoinableQueue = Queue
 
 class UnboundQueue(Queue):
-    # A specialization of Queue that knows it can never
-    # be bound. Changing its maxsize has no effect.
 
     __slots__ = ()
 
@@ -631,15 +420,6 @@ class UnboundQueue(Queue):
 
 
 class PriorityQueue(Queue):
-    '''A subclass of :class:`Queue` that retrieves entries in priority order (lowest first).
-
-    Entries are typically tuples of the form: ``(priority number, data)``.
-
-    .. versionchanged:: 1.2a1
-       Any *items* given to the constructor will now be passed through
-       :func:`heapq.heapify` to ensure the invariants of this class hold.
-       Previously it was just assumed that they were already a heap.
-    '''
 
     __slots__ = ()
 
@@ -657,13 +437,6 @@ class PriorityQueue(Queue):
 
 
 class LifoQueue(Queue):
-    """
-    A subclass of :class:`JoinableQueue` that retrieves most recently added entries first.
-
-    .. versionchanged:: 24.10.1
-       Now extends :class:`JoinableQueue` instead of just :class:`Queue`.
-
-    """
     __slots__ = ()
 
     def _create_queue(self, items=()):
@@ -676,21 +449,9 @@ class LifoQueue(Queue):
     def _get(self):
         return self.queue.pop()
 
-    def _peek(self):
-        return self.queue[-1]
 
 
 class Channel:
-    """
-    A queue-like object that can only hold one item at a
-    time.
-
-    This is commonly used as a synchronization primitive,
-    and is implemented efficiently for this use-case.
-
-    .. versionchanged:: 25.4.2
-       Make this class subscriptable.
-    """
 
     __slots__ = (
         'getters',
@@ -703,7 +464,6 @@ class Channel:
     __class_getitem__ = classmethod(types.GenericAlias)
 
     def __init__(self, maxsize=1):
-        # We take maxsize to simplify certain kinds of code
         if maxsize != 1:
             raise ValueError("Channels have a maxsize of 1")
         self.getters = collections.deque()
@@ -717,23 +477,11 @@ class Channel:
     def __str__(self):
         return '<%s %s>' % (type(self).__name__, self._format())
 
-    def _format(self):
-        result = ''
-        if self.getters:
-            result += ' getters[%s]' % len(self.getters)
-        if self.putters:
-            result += ' putters[%s]' % len(self.putters)
-        return result
 
-    @property
-    def balance(self):
-        return len(self.putters) - len(self.getters)
 
     def qsize(self):
         return 0
 
-    def empty(self):
-        return True
 
     def full(self):
         return True
@@ -765,8 +513,6 @@ class Channel:
         finally:
             timeout.cancel()
 
-    def put_nowait(self, item):
-        self.put(item, False)
 
     def get(self, block=True, timeout=None):
         if self.hub is getcurrent(): # pylint:disable=undefined-variable
@@ -791,15 +537,7 @@ class Channel:
         finally:
             timeout.close()
 
-    def get_nowait(self):
-        return self.get(False)
 
-    def _unlock(self):
-        while self.putters and self.getters:
-            getter = self.getters.popleft()
-            item, putter = self.putters.popleft()
-            getter.switch(item)
-            putter.switch(putter)
 
     def _schedule_unlock(self):
         if not self._event_unlock:

@@ -1,6 +1,3 @@
-"""
-gevent internals.
-"""
 from __future__ import absolute_import, print_function, division
 
 try:
@@ -34,15 +31,8 @@ class FileObjectClosed(IOError):
             EBADF, 'Bad file descriptor (FileObject was closed)')
 
 class UniversalNewlineBytesWrapper(io.TextIOWrapper):
-    """
-    Uses TextWrapper to decode universal newlines, but returns the
-    results as bytes.
-
-    This is for Python 2 where the 'rU' mode did that.
-    """
     mode = None
     def __init__(self, fobj, line_buffering):
-        # latin-1 has the ability to round-trip arbitrary bytes.
         io.TextIOWrapper.__init__(self, fobj, encoding='latin-1',
                                   newline=None,
                                   line_buffering=line_buffering)
@@ -56,9 +46,6 @@ class UniversalNewlineBytesWrapper(io.TextIOWrapper):
         return result.encode('latin-1')
 
     def __iter__(self):
-        # readlines() is implemented in terms of __iter__
-        # and TextIOWrapper.__iter__ checks that readline returns
-        # a unicode object, which we don't, so we override
         return self
 
     def __next__(self):
@@ -89,8 +76,6 @@ class WriteallMixin(object):
 
         .. versionadded:: 20.12.0
         """
-        # Do we need to play the same get_memory games we do with sockets?
-        # And what about chunking for large values? See _socketcommon.py
         write = super(WriteallMixin, self).write
 
         total = len(value)
@@ -104,7 +89,6 @@ class WriteallMixin(object):
 
 
 class FileIO(io.FileIO):
-    """A subclass that we can dynamically assign __class__ for."""
     __slots__ = ()
 
 
@@ -119,30 +103,9 @@ class WriteallFileIO(WriteIsWriteallMixin, io.FileIO):
 
 
 class OpenDescriptor(object): # pylint:disable=too-many-instance-attributes
-    """
-    Interprets the arguments to `open`. Internal use only.
-
-    Originally based on code in the stdlib's _pyio.py (Python implementation of
-    the :mod:`io` module), but modified for gevent:
-
-    - Native strings are returned on Python 2 when neither
-      'b' nor 't' are in the mode string and no encoding is specified.
-    - Universal newlines work in that mode.
-    - Allows externally unbuffered text IO.
-
-    :keyword bool atomic_write: If true, then if the opened, wrapped, stream
-        is unbuffered (meaning that ``write`` can produce short writes and the return
-        value needs to be checked), then the implementation will be adjusted so that
-        ``write`` behaves like Python 2 on a built-in file object and writes the
-        entire value. Only set this on Python 2; the only intended user is
-        :class:`gevent.subprocess.Popen`.
-    """
 
     @staticmethod
     def _collapse_arg(pref_name, preferred_val, old_name, old_val, default):
-        # We could play tricks with the callers ``locals()`` to avoid having to specify
-        # the name (which we only use for error handling) but ``locals()`` may be slow and
-        # inhibit JIT (on PyPy), so we just write it out long hand.
         if preferred_val is not None and old_val is not None:
             raise TypeError("Cannot specify both %s=%s and %s=%s" % (
                 pref_name, preferred_val,
@@ -156,8 +119,6 @@ class OpenDescriptor(object): # pylint:disable=too-many-instance-attributes
                  encoding=None, errors=None, newline=None,
                  buffering=None, closefd=None,
                  atomic_write=False):
-        # Based on code in the stdlib's _pyio.py from 3.8.
-        # pylint:disable=too-many-locals,too-many-branches,too-many-statements
 
         closefd = self._collapse_arg('closefd', closefd, 'close', close, True)
         del close
@@ -166,7 +127,6 @@ class OpenDescriptor(object): # pylint:disable=too-many-instance-attributes
 
         if not hasattr(fobj, 'fileno'):
             if not isinstance(fobj, integer_types):
-                # Not a fd. Support PathLike on Python 2 and Python <= 3.5.
                 fobj = fspath(fobj)
             if not isinstance(fobj, (str, bytes) + integer_types): # pragma: no cover
                 raise TypeError("invalid file: %r" % fobj)
@@ -200,11 +160,6 @@ class OpenDescriptor(object): # pylint:disable=too-many-instance-attributes
         if universal:
             if can_write:
                 raise ValueError("mode U cannot be combined with 'x', 'w', 'a', or '+'")
-            # Just because the stdlib deprecates this, no need for us to do so as well.
-            # Especially not while we still support Python 2.
-            # import warnings
-            # warnings.warn("'U' mode is deprecated",
-            #               DeprecationWarning, 4)
             reading = True
         if text and binary:
             raise ValueError("can't have text and binary mode at once")
@@ -273,8 +228,6 @@ class OpenDescriptor(object): # pylint:disable=too-many-instance-attributes
             try:
                 self._opened = self.__wrapped(raw)
             except:
-                # XXX: This might be a bug? Could we wind up closing
-                # something we shouldn't close?
                 raw.close()
                 raise
         return self._opened
@@ -290,16 +243,11 @@ class OpenDescriptor(object): # pylint:disable=too-many-instance-attributes
     def _do_open_raw(self):
         if hasattr(self._fobj, 'fileno'):
             return self._fobj
-        # io.FileIO doesn't allow assigning to its __class__,
-        # and we can't know for sure here whether we need the atomic write()
-        # method or not (it depends on the layers on top of us),
-        # so we use a subclass that *does* allow assigning.
         return FileIO(self._fobj, self.fileio_mode, self.closefd)
 
     @staticmethod
     def is_buffered(stream):
         return (
-            # buffering happens internally in the text codecs
             isinstance(stream, (io.BufferedIOBase, io.TextIOBase))
             or (hasattr(stream, 'buffer') and stream.buffer is not None)
         )
@@ -329,26 +277,11 @@ class OpenDescriptor(object): # pylint:disable=too-many-instance-attributes
         try:
             result = Buffer(stream, buffering)
         except AttributeError:
-            # Python 2 file() objects don't have the readable/writable
-            # attributes. But they handle their own buffering.
             result = stream
 
         return result
 
     def _make_atomic_write(self, result, raw):
-        # The idea was to swizzle the class with one that defines
-        # write() to call writeall(). This avoids setting any
-        # attribute on the return object, avoids an additional layer
-        # of proxying, and avoids any reference cycles (if setting a
-        # method on the object).
-        #
-        # However, this is not possible with the built-in io classes
-        # (static types defined in C cannot have __class__ assigned).
-        # Fortunately, we need this only for the specific case of
-        # opening a file descriptor (subprocess.py) on Python 2, in
-        # which we fully control the types involved.
-        #
-        # So rather than attempt that, we only implement exactly what we need.
         if result is not raw or self._raw_object_is_new(raw):
             if result.__class__ is FileIO:
                 result.__class__ = WriteallFileIO
@@ -367,9 +300,6 @@ class OpenDescriptor(object): # pylint:disable=too-many-instance-attributes
         buffers, text decoding, and newline handling.
         """
         if self.binary and isinstance(raw, io.TextIOBase):
-            # Can't do it. The TextIO object will have its own buffer, and
-            # trying to read from the raw stream or the buffer without going through
-            # the TextIO object is likely to lead to problems with the codec.
             raise ValueError("Unable to perform binary IO on top of text IO stream")
 
         result = raw
@@ -386,27 +316,17 @@ class OpenDescriptor(object): # pylint:disable=too-many-instance-attributes
             raise ValueError("invalid buffering size")
 
         if buffering != 0 and not self.is_buffered(result):
-            # Need to wrap our own buffering around it. If it
-            # is already buffered, don't do so.
             result = self.__buffered(result, buffering)
 
         if not self.binary:
-            # Either native or text at this point.
-            # Python 2 and text mode, or Python 3 and either text or native (both are the same)
             if not isinstance(raw, io.TextIOBase):
-                # Avoid double-wrapping a TextIOBase in another TextIOWrapper.
-                # That tends not to work. See https://github.com/gevent/gevent/issues/1542
                 result = io.TextIOWrapper(result, self.encoding, self.errors, self.newline,
                                           line_buffering)
 
         if result is not raw or self._raw_object_is_new(raw):
-            # Set the mode, if possible, but only if we created a new
-            # object.
             try:
                 result.mode = self.mode
             except (AttributeError, TypeError):
-                # AttributeError: No such attribute
-                # TypeError: Readonly attribute (py2)
                 pass
 
         if (
@@ -414,18 +334,12 @@ class OpenDescriptor(object): # pylint:disable=too-many-instance-attributes
                 and not self.is_buffered(result)
                 and not isinstance(result, WriteIsWriteallMixin)
         ):
-            # Let subclasses have a say in how they make this atomic, and
-            # whether or not they do so even if we're actually returning the raw object.
             result = self._make_atomic_write(result, raw)
 
         return result
 
 
 class _ClosedIO(object):
-    # Used for FileObjectBase._io when FOB.close()
-    # is called. Lets us drop references to ``_io``
-    # for GC/resource cleanup reasons, but keeps some useful
-    # information around.
     __slots__ = ('name',)
 
     def __init__(self, io_obj):
@@ -436,7 +350,6 @@ class _ClosedIO(object):
 
     def __getattr__(self, name):
         if name == 'name':
-            # We didn't set it in __init__ because there wasn't one
             raise AttributeError
         raise FileObjectClosed
 
@@ -446,16 +359,8 @@ class _ClosedIO(object):
 
 
 class FileObjectBase(object):
-    """
-    Internal base class to ensure a level of consistency
-    between :class:`~.FileObjectPosix`, :class:`~.FileObjectThread`
-    and :class:`~.FileObjectBlock`.
-    """
 
-    # List of methods we delegate to the wrapping IO object, if they
-    # implement them and we do not.
     _delegate_methods = (
-        # General methods
         'flush',
         'fileno',
         'writable',
@@ -464,17 +369,12 @@ class FileObjectBase(object):
         'seekable',
         'tell',
 
-        # Read
         'read',
         'readline',
         'readlines',
         'read1',
         'readinto',
 
-        # Write.
-        # Note that we do not extend WriteallMixin,
-        # so writeall will be copied, if it exists, and
-        # wrapped.
         'write',
         'writeall',
         'writelines',
@@ -485,20 +385,12 @@ class FileObjectBase(object):
     _io = None
 
     def __init__(self, descriptor):
-        # type: (OpenDescriptor) -> None
         self._io = descriptor.opened()
-        # We don't actually use this property ourself, but we save it (and
-        # pass it along) for compatibility.
         self._close = descriptor.closefd
         self._do_delegate_methods()
 
 
     io = property(lambda s: s._io,
-                  # Historically we either hand-wrote all the delegation methods
-                  # to use self.io, or we simply used __getattr__ to look them up at
-                  # runtime. This meant people could change the io attribute on the fly
-                  # and it would mostly work (subprocess.py used to do that). We don't recommend
-                  # that, but we still support it.
                   lambda s, nv: setattr(s, '_io', nv) or s._do_delegate_methods())
 
     def _do_delegate_methods(self):
@@ -519,8 +411,7 @@ class FileObjectBase(object):
 
     @property
     def closed(self):
-        """True if the file is closed"""
-        return isinstance(self._io, _ClosedIO)
+        pass
 
     def close(self):
         if isinstance(self._io, _ClosedIO):
@@ -532,8 +423,6 @@ class FileObjectBase(object):
             self._do_close(fobj, self._close)
         finally:
             fobj = None
-            # Remove delegate methods to drop remaining references to
-            # _io.
             d = self.__dict__
             for meth_name in self._delegate_methods:
                 d.pop(meth_name, None)
@@ -553,8 +442,6 @@ class FileObjectBase(object):
             self._extra_repr()
         )
 
-    def _extra_repr(self):
-        return ''
 
     def __enter__(self):
         return self
@@ -580,13 +467,6 @@ class FileObjectBase(object):
 
 
 class FileObjectBlock(FileObjectBase):
-    """
-    FileObjectBlock()
-
-    A simple synchronous wrapper around a file object.
-
-    Adds no concurrency or gevent compatibility.
-    """
 
     def __init__(self, fobj, *args, **kwargs):
         descriptor = OpenDescriptor(fobj, *args, **kwargs)
@@ -597,20 +477,6 @@ class FileObjectBlock(FileObjectBase):
 
 
 class FileObjectThread(FileObjectBase):
-    """
-    FileObjectThread()
-
-    A file-like object wrapping another file-like object, performing all blocking
-    operations on that object in a background thread.
-
-    .. caution::
-        Attempting to change the threadpool or lock of an existing FileObjectThread
-        has undefined consequences.
-
-    .. versionchanged:: 1.1b1
-       The file object is closed using the threadpool. Note that whether or
-       not this action is synchronous or asynchronous is not documented.
-    """
 
     def __init__(self, *args, **kwargs):
         """
@@ -647,18 +513,10 @@ class FileObjectThread(FileObjectBase):
                 self.threadpool.apply(fobj.flush)
         finally:
             if closefd:
-                # Note that we're not taking the lock; older code
-                # did fobj.close() without going through the threadpool at all,
-                # so acquiring the lock could potentially introduce deadlocks
-                # that weren't present before. Avoiding the lock doesn't make
-                # the existing race condition any worse.
-                # We wrap the close in an exception handler and re-raise directly
-                # to avoid the (common, expected) IOError from being logged by the pool
                 def close(_fobj=fobj):
                     try:
                         _fobj.close()
                     except: # pylint:disable=bare-except
-                        # pylint:disable-next=return-in-finally
                         return sys.exc_info()
                     finally:
                         _fobj = None
@@ -674,24 +532,11 @@ class FileObjectThread(FileObjectBase):
         FileObjectBase._do_delegate_methods(self)
         self.__io_holder[0] = self._io
 
-    def _extra_repr(self):
-        return ' threadpool=%r' % (self.threadpool,)
 
     def _wrap_method(self, method):
-        # NOTE: We are careful to avoid introducing a refcycle
-        # within self. Our wrapper cannot refer to self.
         io_holder = self.__io_holder
         lock = self.lock
         threadpool = self.threadpool
 
-        @functools.wraps(method)
-        def thread_method(*args, **kwargs):
-            if io_holder[0] is None:
-                # This is different than FileObjectPosix, etc,
-                # because we want to save the expensive trip through
-                # the threadpool.
-                raise FileObjectClosed
-            with lock:
-                return threadpool.apply(method, args, kwargs)
 
         return thread_method

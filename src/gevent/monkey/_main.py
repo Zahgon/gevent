@@ -1,14 +1,7 @@
 # -*- coding: utf-8 -*-
-"""
-The real functionality to run this package as a main module.
-
-"""
 
 
 def main():
-    # TODO: Now that this is its own module, see if
-    # we can refactor.
-    # pylint:disable=too-many-locals
     import sys
     from . import patch_all
 
@@ -33,7 +26,6 @@ def main():
         else:
             sys.exit(script_help + '\n\n' + 'Cannot patch %r' % option)
         del argv[0]
-        # TODO: break on --
     if verbose:
         import pprint
         import os
@@ -48,39 +40,21 @@ def main():
         return
 
     sys.argv[:] = argv
-    # Make sure that we don't get imported again under a different
-    # name (usually it's ``__main__`` here) because that could lead to
-    # double-patching, and making monkey.get_original() not work.
     try:
         mod_name = __spec__.name
     except NameError:
-        # Py2: __spec__ is not defined as standard
         mod_name = 'gevent.monkey'
     sys.modules[mod_name] = sys.modules[__name__]
-    # On Python 2, we have to set the gevent.monkey attribute
-    # manually; putting gevent.monkey into sys.modules stops the
-    # import machinery from making that connection, and ``from gevent
-    # import monkey`` is broken. On Python 3 (.8 at least) that's not
-    # necessary.
     assert 'gevent.monkey' in sys.modules
 
-    # Running ``patch_all()`` will load pkg_resources entry point plugins
-    # which may attempt to import ``gevent.monkey``, so it is critical that
-    # we have established the correct saved module name first.
     patch_all(**args)
 
     import runpy
-    # Use runpy.run_path to closely (exactly) match what the
-    # interpreter does given 'python <path>'. This includes allowing
-    # passing .pyc/.pyo files and packages with a __main__ and
-    # potentially even zip files. Previously we used exec, which only
-    # worked if we directly read a python source file.
     run_meth = getattr(runpy, run_fn)
     return run_meth(sys.argv[0], run_name='__main__')
 
 
 def _get_script_help():
-    # pylint:disable=deprecated-method
     import inspect
     from . import patch_all
     getter = inspect.getfullargspec

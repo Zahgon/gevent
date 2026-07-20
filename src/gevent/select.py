@@ -1,7 +1,3 @@
-# Copyright (c) 2009-2011 Denis Bilenko. See LICENSE for details.
-"""
-Waiting for I/O completion.
-"""
 from __future__ import absolute_import, division, print_function
 
 import sys
@@ -19,17 +15,12 @@ from errno import EBADF
 _real_original_select = __select__.select
 if sys.platform.startswith('win32'):
     def _original_select(r, w, x, t):
-        # windows can't handle three empty lists, but we've always
-        # accepted that
         if not r and not w and not x:
             return ((), (), ())
         return _real_original_select(r, w, x, t)
 else:
     _original_select = _real_original_select
 
-# These will be replaced by copy_globals if they are defined by the
-# platform. They're not defined on Windows, but we still provide
-# poll() there. We only pay attention to POLLIN and POLLOUT.
 POLLIN = 1
 POLLPRI = 2
 POLLOUT = 4
@@ -54,9 +45,6 @@ else:
 
 __all__ = ['error'] + __implements__
 
-# This is now a plain OSError, we should never try to
-# recatch and throw these. But the constant needs to
-# remain for BWC.
 error = __select__.error
 
 __imports__ = copy_globals(__select__, globals(),
@@ -114,18 +102,6 @@ class SelectResult(object):
 
     def select(self, rlist, wlist, timeout):
         watchers = []
-        # read and write are the collected ready objects, accumulated
-        # by the callback. Note that we could get spurious callbacks
-        # if the socket is closed while we're blocked. We can't easily
-        # detect that (libev filters the events passed so we can't
-        # pass arbitrary events). After an iteration of polling for
-        # IO, libev will invoke all the pending IO watchers, and then
-        # any newly added (fed) events, and then we will invoke added
-        # callbacks. With libev 4.27+ and EV_VERIFY, it's critical to
-        # close our watcher immediately once we get an event. That
-        # could be the close event (coming just before the actual
-        # close happens), and once the FD is closed, libev will abort
-        # the process if we stop the watcher.
         read = []
         write = []
         event = Event()
@@ -155,47 +131,16 @@ def select(rlist, wlist, xlist, timeout=None): # pylint:disable=unused-argument
        Raise an exception if any of the file descriptors are invalid.
     """
     if timeout is not None and timeout < 0:
-        # Raise an error like the real implementation; which error
-        # depends on the version. Python 3, where select.error is OSError,
-        # raises a ValueError (which makes sense). Older pythons raise
-        # the error from the select syscall...but we don't actually get there.
-        # We choose to just raise the ValueError as it makes more sense and is
-        # forward compatible
         raise ValueError("timeout must be non-negative")
 
-    # since rlist and wlist can be any iterable we will have to first
-    # copy them into a list, so we can use them in both _original_select
-    # and in SelectResult.select. We don't need to do it for xlist, since
-    # that one will only be passed into _original_select
     rlist = rlist if isinstance(rlist, (list, tuple)) else list(rlist)
     wlist = wlist if isinstance(wlist, (list, tuple)) else list(wlist)
 
-    # First, do a poll with the original select system call. This is
-    # the most efficient way to check to see if any of the file
-    # descriptors have previously been closed and raise the correct
-    # corresponding exception. (Because libev tends to just return
-    # them as ready, or, if built with EV_VERIFY >= 2 and libev >=
-    # 4.27, crash the process. And libuv also tends to crash the
-    # process.)
-    #
-    # We accept the *xlist* here even though we can't
-    # below because this is all about error handling.
-    # Since Python 3.5, we don't need to worry about EINTR handling.
     sel_results = _original_select(rlist, wlist, xlist, 0)
 
     if sel_results[0] or sel_results[1] or sel_results[2] or (timeout is not None and timeout == 0):
-        # If we actually had stuff ready, go ahead and return it. No need
-        # to go through the trouble of doing our own stuff.
 
-        # Likewise, if the timeout is 0, we already did a 0 timeout
-        # select and we don't need to do it again. Note that in libuv,
-        # zero duration timers may be called immediately, without
-        # cycling the event loop at all. 2.7/test_telnetlib.py "hangs"
-        # calling zero-duration timers if we go to the loop here.
 
-        # However, because this is typically a place where scheduling switches
-        # can occur, we need to make sure that's still the case; otherwise a single
-        # consumer could monopolize the thread. (shows up in test_ftplib.)
         _g_sleep()
         return sel_results
 
@@ -211,42 +156,12 @@ class PollResult(object):
         self.events = set()
         self.event = Event()
 
-    def add_event(self, events, fd):
-        if events < 0:
-            result_flags = POLLNVAL
-        else:
-            result_flags = 0
-            if events & _EV_READ:
-                result_flags = POLLIN
-            if events & _EV_WRITE:
-                result_flags |= POLLOUT
-
-        self.events.add((fd, result_flags))
-        self.event.set()
 
     def add_error_before_io(self, fd):
-        # This is before we do any IO, don't set the event
         self.events.add((fd, POLLNVAL))
 
 class poll(object):
-    """
-    An implementation of :obj:`select.poll` that blocks only the current greenlet.
-
-    With only one exception, the interface is the same as the standard library interface.
-
-    .. caution:: ``POLLPRI`` data is not supported.
-
-    .. versionadded:: 1.1b1
-    .. versionchanged:: 1.5
-       This is now always defined, regardless of whether the standard library
-       defines :func:`select.poll` or not. Note that it may have different performance
-       characteristics.
-    """
     def __init__(self):
-        # {int -> flags}
-        # We can't keep watcher objects in here because people commonly
-        # just drop the poll object when they're done, without calling
-        # unregister(). dnspython does this.
         self.fds = {}
         self.loop = get_hub().loop
 
@@ -273,17 +188,12 @@ class poll(object):
                 flags = _EV_READ
             if eventmask & POLLOUT:
                 flags |= _EV_WRITE
-            # If they ask for POLLPRI, we can't support
-            # that. Should we raise an error?
 
         fileno = get_fileno(fd)
         self.fds[fileno] = flags
 
     def modify(self, fd, eventmask):
-        """
-        Change the set of events being watched on *fd*.
-        """
-        self.register(fd, eventmask)
+        pass
 
     def _get_started_watchers(self, poll_result):
         watchers = []
@@ -327,23 +237,9 @@ class poll(object):
         try:
             if timeout is not None:
                 if timeout < 0:
-                    # The docs for python say that an omitted timeout,
-                    # a negative timeout and a timeout of None are all
-                    # supposed to block forever. Many, but not all
-                    # OS's accept any negative number to mean that. Some
-                    # OS's raise errors for anything negative but not -1.
-                    # Python 3.7 changes to always pass exactly -1 in that
-                    # case from selectors.
 
-                    # Our Timeout class currently does not have a defined behaviour
-                    # for negative values. On libuv, it uses a check watcher and effectively
-                    # doesn't block. On libev, it seems to block. In either case, we
-                    # *want* to block, so turn this into the sure fire block request.
                     timeout = None
                 elif timeout:
-                    # The docs for poll.poll say timeout is in
-                    # milliseconds. Our result objects work in
-                    # seconds, so this should be *=, shouldn't it?
                     timeout /= 1000.0
             result.event.wait(timeout=timeout)
             return list(result.events)
@@ -364,18 +260,3 @@ class poll(object):
         del self.fds[fileno]
 
 
-def _gevent_do_monkey_patch(patch_request):
-    aggressive = patch_request.patch_kwargs['aggressive']
-
-    patch_request.default_patch_items()
-
-    if aggressive:
-        # since these are blocking we're removing them here. This makes some other
-        # modules (e.g. asyncore)  non-blocking, as they use select that we provide
-        # when none of these are available.
-        patch_request.remove_item(
-            'epoll',
-            'kqueue',
-            'kevent',
-            'devpoll',
-        )

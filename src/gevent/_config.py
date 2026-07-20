@@ -1,17 +1,3 @@
-# Copyright (c) 2018 gevent. See LICENSE for details.
-"""
-gevent tunables.
-
-This should be used as ``from gevent import config``. That variable
-is an object of :class:`Config`.
-
-.. versionadded:: 1.3a2
-
-.. versionchanged:: 22.08.0
-   Invoking this module like ``python -m gevent._config`` will
-   print a help message about available configuration properties.
-   This is handy to quickly look for environment variables.
-"""
 
 import importlib
 import os
@@ -27,7 +13,6 @@ __all__ = [
 ALL_SETTINGS = []
 
 class SettingType(type):
-    # pylint:disable=bad-mcs-classmethod-argument
 
     def __new__(cls, name, bases, cls_dict):
         if name == 'Setting':
@@ -52,11 +37,6 @@ class SettingType(type):
             def getter(self):
                 return self.settings[setting_name].get()
 
-            def setter(self, value): # pragma: no cover
-                # The setter should never be hit, Config has a
-                # __setattr__ that would override. But for the sake
-                # of consistency we provide one.
-                self.settings[setting_name].set(value)
 
             prop = property(getter, setter, doc=new_class.__doc__)
 
@@ -109,8 +89,6 @@ def validate_bool(value):
             raise ValueError("Invalid boolean string: %r" % (value,))
     return bool(value)
 
-def validate_anything(value):
-    return value
 
 convert_str_value_as_is = validate_anything
 
@@ -141,16 +119,11 @@ class Setting(metaclass=SettingType):
         return result
 
     def get(self):
-        # If we've been specifically set, return it
         if 'value' in self.__dict__:
             return self.value
-        # Otherwise, read from the environment and reify
-        # so we return consistent results.
         self.value = self.validate(self._default())
         return self.value
 
-    def set(self, val):
-        self.value = self.validate(self._convert(val))
 
 
 
@@ -167,25 +140,6 @@ def make_settings():
 
 
 class Config(object):
-    """
-    Global configuration for gevent.
-
-    There is one instance of this object at ``gevent.config``. If you
-    are going to make changes in code, instead of using the documented
-    environment variables, you need to make the changes before using
-    any parts of gevent that might need those settings (unless otherwise
-    documented). For example::
-
-        >>> from gevent import config
-        >>> config.fileobject = 'thread'
-
-        >>> from gevent import fileobject
-        >>> fileobject.FileObject.__name__
-        'FileObjectThread'
-
-    .. versionadded:: 1.3a2
-
-    """
 
     def __init__(self):
         self.settings = make_settings()
@@ -201,19 +155,10 @@ class Config(object):
         else:
             super(Config, self).__setattr__(name, value)
 
-    def set(self, name, value):
-        if name not in self.settings:
-            raise AttributeError("No configuration setting for: %r" % name)
-        self.settings[name].set(value)
 
     def __dir__(self):
         return list(self.settings)
 
-    def print_help(self):
-        for k, v in self.settings.items():
-            print(k)
-            print(textwrap.indent(v.__doc__.lstrip(), ' ' * 4))
-            print()
 
 
 class ImportableSetting(object):
@@ -268,12 +213,10 @@ class ImportableSetting(object):
 
 class BoolSettingMixin(object):
     validate = staticmethod(validate_bool)
-    # Don't do string-to-list conversion.
     _convert = staticmethod(convert_str_value_as_is)
 
 
 class IntSettingMixin(object):
-    # Don't do string-to-list conversion.
     def _convert(self, value):
         if value:
             return int(value)
@@ -298,7 +241,6 @@ class FloatSettingMixin(_PositiveValueMixin):
 class ByteCountSettingMixin(_PositiveValueMixin):
 
     _MULTIPLES = {
-        # All keys must be the same size.
         'kb': 1024,
         'mb': 1024 * 1024,
         'gb': 1024 * 1024 * 1024,
@@ -364,9 +306,6 @@ class ThreadpoolIdleTaskTimeout(FloatSettingMixin, Setting):
     .. versionadded:: 22.08.0
     """
 
-    # This value is picked pretty much arbitrarily.
-    # We want to balance performance (keeping threads around)
-    # with memory/cpu usage (letting threads go).
     default = 5.0
 
 class Loop(ImportableSetting, Setting):
@@ -401,8 +340,6 @@ class Loop(ImportableSetting, Setting):
 class FormatContext(ImportableSetting, Setting):
     name = 'format_context'
 
-    # using pprint.pformat can override custom __repr__ methods on dict/list
-    # subclasses, which can be a security concern
     default = 'pprint.saferepr'
 
 
@@ -491,8 +428,6 @@ class TrackGreenletTree(BoolSettingMixin, Setting):
     """
 
 
-## Monitoring settings
-# All env keys should begin with GEVENT_MONITOR
 
 class MonitorThread(BoolSettingMixin, Setting):
     name = 'monitor_thread'
@@ -522,8 +457,6 @@ class MonitorThread(BoolSettingMixin, Setting):
 
 class MaxBlockingTime(FloatSettingMixin, Setting):
     name = 'max_blocking_time'
-    # This environment key doesn't follow the convention because it's
-    # meant to match a key used by existing projects
     environment_key = 'GEVENT_MAX_BLOCKING_TIME'
     default = 0.1
 
@@ -595,17 +528,11 @@ class MonitorMemoryMaxUsage(ByteCountSettingMixin, Setting):
     cap memory usage, you must choose a value.
     """
 
-# The ares settings are all interpreted by
-# gevent/resolver/ares.pyx, so we don't do
-# any validation here.
 
 class AresSettingMixin(object):
 
     document = False
 
-    @property
-    def kwarg_name(self):
-        return self.name[5:]
 
     validate = staticmethod(validate_anything)
 
@@ -663,7 +590,6 @@ class AresServers(AresSettingMixin, Setting):
        the results are not defined.
     """
 
-# Generic nameservers, works for dnspython and ares.
 class ResolverNameservers(AresSettingMixin, Setting):
     document = True
     name = 'resolver_nameservers'
@@ -703,19 +629,10 @@ class ResolverNameservers(AresSettingMixin, Setting):
       addresses.
     """
 
-    # Normal string-to-list rules. But still validate_anything.
     _convert = Setting._convert
 
-    # TODO: In the future, support reading a resolv.conf file
-    # *other* than /etc/resolv.conf, and do that both on Windows
-    # and other platforms. Also offer the option to disable the system
-    # configuration entirely.
 
-    @property
-    def kwarg_name(self):
-        return 'servers'
 
-# Generic timeout, works for dnspython and ares
 class ResolverTimeout(FloatSettingMixin, AresSettingMixin, Setting):
     document = True
     name = 'resolver_timeout'
@@ -728,20 +645,10 @@ class ResolverTimeout(FloatSettingMixin, AresSettingMixin, Setting):
     .. versionadded:: 1.3a2
     """
 
-    @property
-    def kwarg_name(self):
-        return 'timeout'
 
 config = Config()
 
-# Go ahead and attempt to import the loop when this class is
-# instantiated. The hub won't work if the loop can't be found. This
-# can solve problems with the class being imported from multiple
-# threads at once, leading to one of the imports failing.
-# factories are themselves handled lazily. See #687.
 
-# Don't cache it though, in case the user re-configures through the
-# API.
 
 try:
     Loop().get()

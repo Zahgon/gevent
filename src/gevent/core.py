@@ -1,11 +1,3 @@
-# Copyright (c) 2009-2015 Denis Bilenko and gevent contributors. See LICENSE for details.
-"""
-Deprecated; this does not reflect all the possible options
-and its interface varies.
-
-.. versionchanged:: 1.3a2
-    Deprecated.
-"""
 from __future__ import absolute_import
 
 import sys

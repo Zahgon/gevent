@@ -1,8 +1,3 @@
-"""Backwards compatibility alias for :mod:`gevent.resolver.thread`.
-
-.. deprecated:: 1.3
-   Use :mod:`gevent.resolver.thread`
-"""
 import warnings
 warnings.warn(
     "gevent.resolver_thread is deprecated and will be removed in 1.5. "

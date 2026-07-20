@@ -25,24 +25,11 @@ class callback(object):
 
     close = stop
 
-    # Note that __nonzero__ and pending are different
-    # bool() is used in contexts where we need to know whether to schedule another callback,
-    # so it's true if it's pending or currently running
-    # 'pending' has the same meaning as libev watchers: it is cleared before actually
-    # running the callback
 
     def __bool__(self):
-        # it's nonzero if it's pending or currently executing
-        # NOTE: This depends on loop._run_callbacks setting the args property
-        # to None.
         return self.args is not None
 
-    @property
-    def pending(self):
-        return self.callback is not None
 
-    def _format(self):
-        return ''
 
     def __repr__(self):
         result = "<%s at 0x%x" % (self.__class__.__name__, id(self))

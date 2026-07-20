@@ -1,10 +1,4 @@
 # -*- coding: utf-8 -*-
-"""
-Higher level functions that comprise parts of
-the public monkey patching API.
-
-
-"""
 
 
 def get_original(mod_name, item_name):
@@ -46,13 +40,6 @@ def get_original(mod_name, item_name):
 
 _NONE = object()
 
-def patch_item(module, attr, newitem):
-    from ._state import _save
-
-    olditem = getattr(module, attr, _NONE)
-    if olditem is not _NONE:
-        _save(module, attr, olditem)
-    setattr(module, attr, newitem)
 
 
 def remove_item(module, attr):
@@ -122,9 +109,6 @@ def patch_module(target_module, source_module, items=None,
     except events.DoNotPatch:
         return False
 
-    # Undocumented, internal use: If the module defines
-    # `_gevent_do_monkey_patch(patch_request: _GeventDoPatchRequest)` call that;
-    # the module is responsible for its own patching.
     do_patch = getattr(
         source_module,
         '_gevent_do_monkey_patch',
@@ -137,9 +121,6 @@ def patch_module(target_module, source_module, items=None,
         __call_module_hook(source_module, 'did', target_module, items, _warnings)
 
     if _notify_did_subscribers:
-        # We allow turning off the broadcast of the 'did' event for the benefit
-        # of our internal functions which need to do additional work (besides copying
-        # attributes) before their patch can be considered complete.
         _notify_patch(
             events.GeventDidPatchModuleEvent(target_module.__name__, source_module,
                                              target_module)
@@ -170,9 +151,6 @@ class _GeventDoPatchRequest(object):
             self.patch_kwargs
         )
 
-    def default_patch_items(self):
-        for attr in self.items:
-            patch_item(self.target_module, attr, getattr(self.source_module, attr))
 
     def remove_item(self, target_module, *items):
         if isinstance(target_module, str):
@@ -183,7 +161,6 @@ class _GeventDoPatchRequest(object):
             remove_item(target_module, item)
 
 def __call_module_hook(gevent_module, name, module, items, _warnings):
-    # This function can raise DoNotPatch on 'will'
 
     def warn(message):
         from ._util import _queue_warning

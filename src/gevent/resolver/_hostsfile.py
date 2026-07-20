@@ -1,29 +1,5 @@
 # -*- coding: utf-8 -*-
-# Copyright (c) 2019  gevent contributors. See LICENSE for details.
-#
-# Portions of this code taken from dnspython
-#   https://github.com/rthalley/dnspython
-#
-# Copyright (C) Dnspython Contributors, see LICENSE for text of ISC license
 
-# Copyright (C) 2003-2017 Nominum, Inc.
-#
-# Permission to use, copy, modify, and distribute this software and its
-# documentation for any purpose with or without fee is hereby granted,
-# provided that the above copyright notice and this permission notice
-# appear in all copies.
-#
-# THE SOFTWARE IS PROVIDED "AS IS" AND NOMINUM DISCLAIMS ALL WARRANTIES
-# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
-# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL NOMINUM BE LIABLE FOR
-# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
-# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
-# OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-"""
-Private support for parsing /etc/hosts.
-
-"""
 from __future__ import absolute_import, division, print_function
 
 import sys
@@ -37,9 +13,6 @@ from gevent._compat import iteritems
 
 
 class HostsFile(object):
-    """
-    A class to read the contents of a hosts file (/etc/hosts).
-    """
 
     LINES_RE = re.compile(r"""
         \s*  # Leading space
@@ -66,11 +39,6 @@ class HostsFile(object):
 
 
     def _readlines(self):
-        # Read the contents of the hosts file.
-        #
-        # Return list of lines, comment lines and empty lines are
-        # excluded. Note that this performs disk I/O so can be
-        # blocking.
         with open(self.fname, 'rb') as fp:
             fdata = fp.read()
 
@@ -81,10 +49,7 @@ class HostsFile(object):
         return self.LINES_RE.findall(udata)
 
     def load(self): # pylint:disable=too-many-locals
-        # Load hosts file
 
-        # This will (re)load the data from the hosts
-        # file if it has changed.
 
         try:
             load_time = os.stat(self.fname).st_mtime
@@ -111,7 +76,6 @@ class HostsFile(object):
                 ipmap = v4
             elif is_ipv6_addr(ip):
                 if ip.startswith('fe80'):
-                    # Do not use link-local addresses, OSX stores these here
                     continue
                 ipmap = v6
             else:
@@ -123,7 +87,6 @@ class HostsFile(object):
                 ipmap[alias] = ip
                 aliases[alias] = cname
 
-            # XXX: This is wrong for ipv6
             if ipmap is v4:
                 ptr = '.'.join(reversed(ip.split('.'))) + '.in-addr.arpa'
             else:

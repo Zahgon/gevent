@@ -1,7 +1,3 @@
-# Copyright (c) 2009 Denis Bilenko. See LICENSE for details.
-"""
-Low-level utilities.
-"""
 
 from __future__ import absolute_import, print_function, division
 
@@ -25,38 +21,12 @@ __all__ = [
     'assert_switches',
 ]
 
-# PyPy is very slow at formatting stacks
-# for some reason.
 _STACK_LIMIT = 20 if PYPY else None
 
 
-def _noop():
-    return None
 
-def _ready():
-    return False
 
 class wrap_errors(object):
-    """
-    Helper to make function return an exception, rather than raise it.
-
-    Because every exception that is unhandled by greenlet will be logged,
-    it is desirable to prevent non-error exceptions from leaving a greenlet.
-    This can done with a simple ``try/except`` construct::
-
-        def wrapped_func(*args, **kwargs):
-            try:
-                return func(*args, **kwargs)
-            except (TypeError, ValueError, AttributeError) as ex:
-                return ex
-
-    This class provides a shortcut to write that in one line::
-
-        wrapped_func = wrap_errors((TypeError, ValueError, AttributeError), func)
-
-    It also preserves ``__str__`` and ``__repr__`` of the original function.
-    """
-    # QQQ could also support using wrap_errors as a decorator
 
     def __init__(self, errors, func):
         """
@@ -66,7 +36,6 @@ class wrap_errors(object):
         """
         self.__errors = errors
         self.__func = func
-        # Set __doc__, __wrapped__, etc, especially useful on Python 3.
         functools.update_wrapper(self, func)
 
     def __call__(self, *args, **kwargs):
@@ -87,19 +56,7 @@ class wrap_errors(object):
 
 
 def print_run_info(thread_stacks=True, greenlet_stacks=True, limit=_NONE, file=None):
-    """
-    Call `format_run_info` and print the results to *file*.
-
-    If *file* is not given, `sys.stderr` will be used.
-
-    .. versionadded:: 1.3b1
-    """
-    lines = format_run_info(thread_stacks=thread_stacks,
-                            greenlet_stacks=greenlet_stacks,
-                            limit=limit)
-    file = sys.stderr if file is None else file
-    for l in lines:
-        print(l, file=file)
+    pass
 
 
 def format_run_info(thread_stacks=True,
@@ -173,8 +130,6 @@ def _format_thread_info(lines, thread_stacks, limit, current_thread_ident):
         thread = threads.get(thread_ident)
         name = None
         if not thread:
-            # Is it an idle threadpool thread? thread pool threads
-            # don't have a Thread object, they're low-level
             if is_idle_threadpool_worker(frame):
                 name = 'idle threadpool worker'
                 do_stacks = False
@@ -190,16 +145,12 @@ def _format_thread_info(lines, thread_stacks, limit, current_thread_ident):
         elif not thread_stacks:
             lines.append('\t...stack elided...')
 
-    # We may have captured our own frame, creating a reference
-    # cycle, so clear it out.
     del thread
     del frame
     del lines
     del threads
 
 def _format_greenlet_info(lines, greenlet_stacks, limit):
-    # Use the gc module to inspect all objects to find the greenlets
-    # since there isn't a global registry
     lines.append('*' * 80)
     lines.append('* Greenlets')
     lines.append('*' * 80)
@@ -207,9 +158,6 @@ def _format_greenlet_info(lines, greenlet_stacks, limit):
                        key=lambda t: '' if t.is_current_tree else repr(t.greenlet)):
         lines.append("---- Thread boundary")
         lines.extend(tree.format_lines(details={
-            # greenlets from other threads tend to have their current
-            # frame just match our current frame, which is not helpful,
-            # so don't render their stack.
             'running_stacks': greenlet_stacks if tree.is_current_tree else False,
             'running_stack_limit': limit,
         }))
@@ -218,13 +166,6 @@ def _format_greenlet_info(lines, greenlet_stacks, limit):
 
 dump_stacks = format_run_info
 
-def _line(f):
-    @functools.wraps(f)
-    def w(self, *args, **kwargs):
-        r = f(self, *args, **kwargs)
-        self.lines.append(r)
-
-    return w
 
 class _TreeFormatter(object):
     UP_AND_RIGHT = '+'
@@ -251,30 +192,9 @@ class _TreeFormatter(object):
     def node_label(self, text):
         return text
 
-    @_line
-    def child_head(self, label, right=VERTICAL_AND_RIGHT):
-        return (
-            ' ' * self.indent
-            + right
-            + self.HORIZONTAL * self.horiz_width
-            + ' ' * self.label_space
-            + label
-        )
 
-    def last_child_head(self, label):
-        return self.child_head(label, self.UP_AND_RIGHT)
 
-    @_line
-    def child_tail(self, line, vertical=VERTICAL):
-        return (
-            ' ' * self.indent
-            + vertical
-            + ' ' * self.horiz_width
-            + line
-        )
 
-    def last_child_tail(self, line):
-        return self.child_tail(line, vertical=' ' * len(self.VERTICAL))
 
     @_line
     def child_data(self, data, data_marker=DATA): # pylint:disable=method-hidden
@@ -286,35 +206,16 @@ class _TreeFormatter(object):
             + data
         ),)
 
-    def last_child_data(self, data):
-        return self.child_data(data, ' ')
 
     def child_multidata(self, data):
-        # Remove embedded newlines
         for l in data.splitlines():
             self.child_data(l)
 
 
 class GreenletTree(object):
-    """
-    Represents a tree of greenlets.
 
-    In gevent, the *parent* of a greenlet is usually the hub, so this
-    tree is primarily arganized along the *spawning_greenlet* dimension.
-
-    This object has a small str form showing this hierarchy. The `format`
-    method can output more details. The exact output is unspecified but is
-    intended to be human readable.
-
-    Use the `forest` method to get the root greenlet trees for
-    all threads, and the `current_tree` to get the root greenlet tree for
-    the current thread.
-    """
-
-    #: The greenlet this tree represents.
     greenlet = None
 
-    #: Is this tree the root for the current thread?
     is_current_tree = False
 
     def __init__(self, greenlet):
@@ -326,9 +227,6 @@ class GreenletTree(object):
             return
         self.child_trees.append(tree)
 
-    @property
-    def root(self):
-        return self.greenlet.parent is None
 
     def __getattr__(self, name):
         return getattr(self.greenlet, name)
@@ -362,21 +260,11 @@ class GreenletTree(object):
         return lines
 
     def format(self, details=True):
-        """
-        Like `format_lines` but returns a string.
-        """
-        lines = self.format_lines(details)
-        return '\n'.join(lines)
+        pass
 
     def __str__(self):
         return self.format(False)
 
-    # Prior to greenlet 3.0rc1, getting tracebacks of inactive
-    # greenlets could crash on Python 3.12. So we added a
-    # version-based setting here to disable it. That's fixed in the
-    # 3.0 final releases, but appears to be back with Python 3.12.1;
-    # this is likely related to https://github.com/python-greenlet/greenlet/issues/388
-    #_SUPPORTS_TRACEBACK = sys.version_info[:3] < (3, 12, 1)
     _SUPPORTS_TRACEBACK = True
 
     @classmethod
@@ -394,7 +282,6 @@ class GreenletTree(object):
         return (getattr(greenlet, 'spawning_greenlet', None) or _noop)()
 
     def __render_locals(self, tree):
-        # Defer the import to avoid cycles
         from gevent.local import all_local_dicts_for_greenlet
 
         gr_locals = all_local_dicts_for_greenlet(self.greenlet)
@@ -409,7 +296,6 @@ class GreenletTree(object):
     def _render(self, tree):
         label = repr(self.greenlet)
         if not self.greenlet: # Not running or dead
-            # raw greenlets do not have ready
             if getattr(self.greenlet, 'ready', _ready)():
                 label += '; finished'
                 if self.greenlet.value is not None:
@@ -432,7 +318,6 @@ class GreenletTree(object):
 
         spawning_stack = getattr(self.greenlet, 'spawning_stack', None)
         if spawning_stack and tree.details and tree.details['spawning_stacks']:
-            # We already placed a limit on the spawning stack when we captured it.
             self.__render_tb(tree, 'Spawned at:', spawning_stack, None)
 
         spawning_parent = self.__spawning_parent(self.greenlet)
@@ -445,21 +330,13 @@ class GreenletTree(object):
         try:
             self.__render_children(tree)
         except RuntimeError: # pragma: no cover
-            # If the tree is exceptionally deep, we can hit the recursion error.
-            # Usually it's several levels down so we can make a print call.
-            # This came up in test__semaphore before TestSemaphoreFair
-            # was fixed.
             print("When rendering children", *sys.exc_info())
         return tree.lines
 
     def __render_children(self, tree):
         children = sorted(self.child_trees,
                           key=lambda c: (
-                              # raw greenlets first. Note that we could be accessing
-                              # minimal_ident for a hub from a different thread, which isn't
-                              # technically thread safe.
                               getattr(c, 'minimal_ident', -1),
-                              # running greenlets next
                               getattr(c, 'ready', _ready)(),
                               id(c.parent)))
         for n, child in enumerate(children):
@@ -470,7 +347,6 @@ class GreenletTree(object):
             data = tree.child_data
 
             if n == len(children) - 1:
-                # last child does not get the line drawn
                 head = tree.last_child_head
                 tail = tree.last_child_tail
                 data = tree.last_child_data
@@ -508,8 +384,6 @@ class GreenletTree(object):
             spawn_parent = cls.__spawning_parent(ob)
 
             if spawn_parent is None:
-                # spawn parent is dead, or raw greenlet.
-                # reparent under the root.
                 spawn_parent = root_greenlet(ob)
 
             if spawn_parent is root_greenlet(spawn_parent) and spawn_parent not in roots:
@@ -523,9 +397,6 @@ class GreenletTree(object):
                 parent_tree = trees[spawn_parent] = cls(spawn_parent)
 
             try:
-                # If the child also happened to be a spawning parent,
-                # we could have seen it before; the reachable greenlets
-                # are in no particular order.
                 child_tree = trees[ob]
             except KeyError:
                 trees[ob] = child_tree = cls(ob)
@@ -546,54 +417,12 @@ class GreenletTree(object):
 
     @classmethod
     def current_tree(cls):
-        """
-        current_tree() -> GreenletTree
-
-        Returns the `GreenletTree` for the current thread.
-        """
-        return cls._forest()[1]
+        pass
 
 class _FailedToSwitch(AssertionError):
     pass
 
 class assert_switches(object):
-    """
-    A context manager for ensuring a block of code switches greenlets.
-
-    This performs a similar function as the :doc:`monitoring thread
-    </monitoring>`, but the scope is limited to the body of the with
-    statement. If the code within the body doesn't yield to the hub
-    (and doesn't raise an exception), then upon exiting the
-    context manager an :exc:`AssertionError` will be raised.
-
-    This is useful in unit tests and for debugging purposes.
-
-    :keyword float max_blocking_time: If given, the body is allowed
-        to block for up to this many fractional seconds before
-        an error is raised.
-    :keyword bool hub_only: If True, then *max_blocking_time* only
-        refers to the amount of time spent between switches into the
-        hub. If False, then it refers to the maximum time between
-        *any* switches. If *max_blocking_time* is not given, has no
-        effect.
-
-    Example::
-
-        # This will always raise an exception: nothing switched
-        with assert_switches():
-            pass
-
-        # This will never raise an exception; nothing switched,
-        # but it happened very fast
-        with assert_switches(max_blocking_time=1.0):
-            pass
-
-    .. versionadded:: 1.3
-
-    .. versionchanged:: 1.4
-        If an exception is raised, it now includes information about
-        the duration of blocking and the parameters of this object.
-    """
 
     hub = None
     tracer = None
@@ -610,9 +439,6 @@ class assert_switches(object):
 
         self.hub = hub = get_hub()
 
-        # TODO: We could optimize this to use the GreenletTracer
-        # installed by the monitoring thread, if there is one.
-        # As it is, we will chain trace calls back to it.
         if not self.max_blocking_time:
             self.tracer = _tracer.GreenletTracer()
         elif self.hub_only:
@@ -629,8 +455,6 @@ class assert_switches(object):
         hub = self.hub; self.hub = None
         tracer = self.tracer; self.tracer = None
 
-        # Only check if there was no exception raised, we
-        # don't want to hide anything
         if t is not None:
             return
 
@@ -652,7 +476,6 @@ class assert_switches(object):
 
 def clear_stack_frames(frame):
     """Do our best to clear local variables in all frames in a stack."""
-    # On Python 3, frames have a .clear() method that can raise a RuntimeError.
     while frame is not None:
         try:
             frame.clear()
@@ -661,7 +484,5 @@ def clear_stack_frames(frame):
         try:
             frame.f_locals.clear()
         except AttributeError:
-            # Python 3.13 removed clear();
-            # f_locals is now a FrameLocalsProxy.
             pass
         frame = frame.f_back

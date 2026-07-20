@@ -1,15 +1,4 @@
 # -*- coding: utf-8 -*-
-# Copyright (c) 2018 gevent contributors. See LICENSE for details.
-"""
-Interfaces gevent uses that don't belong any one place.
-
-This is not a public module, these interfaces are not
-currently exposed to the public, they mostly exist for
-documentation and testing purposes.
-
-.. versionadded:: 1.3b2
-
-"""
 from __future__ import absolute_import
 from __future__ import division
 from __future__ import print_function
@@ -40,8 +29,6 @@ except ImportError: # pragma: no cover
         Float = _Field
 
 
-# pylint:disable=no-method-argument, unused-argument, no-self-argument
-# pylint:disable=inherit-non-class
 
 __all__ = [
     'ILoop',
@@ -50,23 +37,6 @@ __all__ = [
 ]
 
 class ILoop(Interface):
-    """
-    The common interface expected for all event loops.
-
-    .. caution::
-       This is an internal, low-level interface. It may change
-       between minor versions of gevent.
-
-    .. rubric:: Watchers
-
-    The methods that create event loop watchers are `io`, `timer`,
-    `signal`, `idle`, `prepare`, `check`, `fork`, `async_`, `child`,
-    `stat`. These all return various types of :class:`IWatcher`.
-
-    All of those methods have one or two common arguments. *ref* is a
-    boolean saying whether the event loop is allowed to exit even if
-    this watcher is still started. *priority* is event loop specific.
-    """
 
     default = schema.Bool(
         description=u"Boolean indicating whether this is the default loop",
@@ -258,15 +228,6 @@ class ILoop(Interface):
         """
 
 class IWatcher(Interface):
-    """
-    An event loop watcher.
-
-    These objects call their *callback* function when the event
-    loop detects the event has happened.
-
-    .. important:: You *must* call :meth:`close` when you are
-       done with this object to avoid leaking native resources.
-    """
 
     def start(callback, *args, **kwargs):
         """
@@ -301,12 +262,6 @@ class IWatcher(Interface):
         """
 
 class ICallback(Interface):
-    """
-    Represents a function that will be run some time in the future.
-
-    Callback functions run in the hub, and as such they cannot use
-    gevent's blocking API; any exception they raise cannot be caught.
-    """
 
     pending = schema.Bool(description=u"Has this callback run yet?",
                           readonly=True)

@@ -1,20 +1,9 @@
-# Copyright (c) 2009-2012 Denis Bilenko. See LICENSE for details.
-"""
-Locking primitives.
-
-These include semaphores with arbitrary bounds (:class:`Semaphore` and
-its safer subclass :class:`BoundedSemaphore`) and a semaphore with
-infinite bounds (:class:`DummySemaphore`), along with a reentrant lock
-(:class:`RLock`) with the same API as :class:`threading.RLock`.
-"""
 from __future__ import absolute_import
 from __future__ import print_function
 
 from gevent.hub import getcurrent
 from gevent._compat import PURE_PYTHON
 
-# This is the one exception to the rule of where to
-# import Semaphore, obviously
 from gevent import monkey
 from gevent._semaphore import Semaphore
 from gevent._semaphore import BoundedSemaphore
@@ -27,28 +16,12 @@ __all__ = [
     'RLock',
 ]
 
-# On PyPy, we don't compile the Semaphore class with Cython. Under
-# Cython, each individual method holds the GIL for its entire
-# duration, ensuring that no other thread can interrupt us in an
-# unsafe state (only when we _wait do we call back into Python and
-# allow switching threads; this is broken down into the
-# _drop_lock_for_switch_out and _acquire_lock_for_switch_in methods).
-# Simulate that here through the use of a manual lock. (We use a
-# separate lock for each semaphore to allow sys.settrace functions to
-# use locks *other* than the one being traced.) This, of course, must
-# also hold for PURE_PYTHON mode when no optional C extensions are
-# used.
 
 _allocate_lock, _get_ident = monkey.get_original(
     ('_thread', 'thread'),
     ('allocate_lock', 'get_ident')
 )
 
-def atomic(meth):
-    def m(self, *args):
-        with self._atomic:
-            return meth(self, *args)
-    return m
 
 
 class _GILLock(object):
@@ -58,13 +31,6 @@ class _GILLock(object):
         '_atomic',
         '_recursion_depth',
     )
-    # Don't allow re-entry to these functions in a single thread, as
-    # can happen if a sys.settrace is used. (XXX: What does that even
-    # mean? Our original implementation that did that has been
-    # replaced by something more robust)
-    #
-    # This is essentially a variant of the (pure-Python) RLock from the
-    # standard library.
     def __init__(self):
         self._owned_thread_id = None
         self._gil = _allocate_lock()
@@ -78,7 +44,6 @@ class _GILLock(object):
             self._recursion_depth += 1
             return True
 
-        # Not owned by this thread. Only one thread will make it through this point.
         while 1:
             self._atomic.release()
             try:
@@ -113,18 +78,8 @@ class _GILLock(object):
     def __exit__(self, t, v, tb):
         self.release()
 
-    def locked(self):
-        return self._gil.locked()
 
 class _AtomicSemaphoreMixin(object):
-    # Behaves as though the GIL was held for the duration of acquire, wait,
-    # and release, just as if we were in Cython.
-    #
-    # acquire, wait, and release all acquire the lock on entry and release it
-    # on exit. acquire and wait can call _wait, which must release it on entry
-    # and re-acquire it for them on exit.
-    #
-    # Note that this does *NOT*, in-and-of itself, make semaphores safe to use from multiple threads
     __slots__ = ()
     def __init__(self, *args, **kwargs):
         self._lock_lock = _GILLock() # pylint:disable=assigning-non-slot
@@ -168,8 +123,6 @@ class _AtomicBoundedSemaphore(_AtomicSemaphoreMixin, BoundedSemaphore):
     )
 
     def release(self): # pylint:disable=useless-super-delegation
-        # This method is duplicated here so that it can get
-        # properly documented.
         return super(_AtomicBoundedSemaphore, self).release()
 
 
@@ -195,33 +148,7 @@ if PURE_PYTHON:
 
 
 class DummySemaphore(object):
-    """
-    DummySemaphore(value=None) -> DummySemaphore
 
-    An object with the same API as :class:`Semaphore`,
-    initialized with "infinite" initial value. None of its
-    methods ever block.
-
-    This can be used to parameterize on whether or not to actually
-    guard access to a potentially limited resource. If the resource is
-    actually limited, such as a fixed-size thread pool, use a real
-    :class:`Semaphore`, but if the resource is unbounded, use an
-    instance of this class. In that way none of the supporting code
-    needs to change.
-
-    Similarly, it can be used to parameterize on whether or not to
-    enforce mutual exclusion to some underlying object. If the
-    underlying object is known to be thread-safe itself mutual
-    exclusion is not needed and a ``DummySemaphore`` can be used, but
-    if that's not true, use a real ``Semaphore``.
-    """
-
-    # Internally this is used for exactly the purpose described in the
-    # documentation. gevent.pool.Pool uses it instead of a Semaphore
-    # when the pool size is unlimited, and
-    # gevent.fileobject.FileObjectThread takes a parameter that
-    # determines whether it should lock around IO to the underlying
-    # file object.
 
     def __init__(self, value=None):
         """
@@ -233,8 +160,7 @@ class DummySemaphore(object):
         return '<%s>' % self.__class__.__name__
 
     def locked(self):
-        """A DummySemaphore is never locked so this always returns False."""
-        return False
+        pass
 
     def ready(self):
         """A DummySemaphore is never locked so this always returns True."""
@@ -244,7 +170,6 @@ class DummySemaphore(object):
         """Releasing a dummy semaphore does nothing."""
 
     def rawlink(self, callback):
-        # XXX should still work and notify?
         pass
 
     def unlink(self, callback):
@@ -262,7 +187,6 @@ class DummySemaphore(object):
         .. versionchanged:: 1.1a1
            Always return *true*.
         """
-        # pylint:disable=unused-argument
         return True
 
     def __enter__(self):
@@ -273,18 +197,6 @@ class DummySemaphore(object):
 
 
 class RLock(object):
-    """
-    A mutex that can be acquired more than once by the same greenlet.
-
-    A mutex can only be locked by one greenlet at a time. A single greenlet
-    can `acquire` the mutex as many times as desired, though. Each call to
-    `acquire` must be paired with a matching call to `release`.
-
-    It is an error for a greenlet that has not acquired the mutex
-    to release it.
-
-    Instances are context managers.
-    """
 
     __slots__ = (
         '_block',
@@ -353,28 +265,10 @@ class RLock(object):
         self.release()
 
     def locked(self):
-        """
-        Return a boolean indicating whether this object is locked right now.
+        pass
 
-        .. versionadded:: 25.4.1
-        """
-        return self._count > 0
 
-    # Internal methods used by condition variables
 
-    def _acquire_restore(self, count_owner):
-        count, owner = count_owner
-        self._block.acquire()
-        self._count = count
-        self._owner = owner
-
-    def _release_save(self):
-        count = self._count
-        self._count = 0
-        owner = self._owner
-        self._owner = None
-        self._block.release()
-        return (count, owner)
 
     def _is_owned(self):
         return self._owner is getcurrent()

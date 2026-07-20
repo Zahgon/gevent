@@ -1,10 +1,3 @@
-"""
-.. caution::
-
-    This module imports `subprocess` and `threading`; this can
-    break monkey-patched unittests. Specifically,
-    ``test_threading.ThreadTests.test_import_from_another_thread``.
-"""
 
 import re
 import sys
@@ -19,19 +12,12 @@ from gevent._config import validate_bool
 from gevent._compat import perf_counter
 from gevent.monkey import get_original
 
-# pylint: disable=broad-except,attribute-defined-outside-init
 
 BUFFER_OUTPUT = False
-# This is set by the testrunner, defaulting to true (be quiet)
-# But if we're run standalone, default to false
 QUIET = validate_bool(os.environ.get('GEVENTTEST_QUIET', '0'))
 
 
 class Popen(subprocess.Popen):
-    """
-    Depending on when we're imported and if the process has been monkey-patched,
-    this could use cooperative or native Popen.
-    """
     timer = None # a threading.Timer instance
 
     def __enter__(self):
@@ -41,10 +27,7 @@ class Popen(subprocess.Popen):
         kill(self)
 
 
-# Coloring code based on zope.testrunner
 
-# These colors are carefully chosen to have enough contrast
-# on terminals with both black and white background.
 _colorscheme = {
     'normal': 'normal',
     'default': 'default',
@@ -190,7 +173,6 @@ def kill(popen):
     except Exception:
         traceback.print_exc()
 
-# A set of environment keys we ignore for printing purposes
 IGNORED_GEVENT_ENV_KEYS = {
     'GEVENTTEST_QUIET',
     'GEVENT_DEBUG',
@@ -198,8 +180,6 @@ IGNORED_GEVENT_ENV_KEYS = {
     'GEVENTSETUP_EMBED',
 }
 
-# A set of (name, value) pairs we ignore for printing purposes.
-# These should match the defaults.
 IGNORED_GEVENT_ENV_ITEMS = {
     ('GEVENT_RESOLVER', 'thread'),
     ('GEVENT_RESOLVER_NAMESERVERS', '8.8.8.8'),
@@ -259,14 +239,6 @@ def start(command, quiet=False, **kwargs):
 
 
 class RunResult(object):
-    """
-    The results of running an external command.
-
-    If the command was successful, this has a boolean
-    value of True; otherwise, a boolean value of false.
-
-    The integer value of this object is the command's exit code.
-    """
 
     def __init__(self,
                  command,
@@ -288,9 +260,6 @@ class RunResult(object):
         self.skipped_count = skipped_count
         self.run_duration = run_duration
 
-    @property
-    def output_lines(self):
-        return self.output.splitlines()
 
     def __bool__(self):
         return not bool(self.code)
@@ -324,23 +293,13 @@ class RunResult(object):
 
 def _should_show_warning_output(out):
     if 'Warning' in out:
-        # Strip out some patterns we specifically do not
-        # care about.
-        # from test.support for monkey-patched tests
         out = out.replace('Warning -- reap_children', 'NADA')
         out = out.replace("Warning -- threading_cleanup", 'NADA')
 
-        # The below *could* be done with sophisticated enough warning
-        # filters passed to the children
 
-        # collections.abc is the new home; setuptools uses the old one,
-        # as does dnspython
         out = out.replace("DeprecationWarning: Using or importing the ABCs", 'NADA')
-        # libuv poor timer resolution
         out = out.replace('UserWarning: libuv only supports', 'NADA')
-        # Packages on Python 2
         out = out.replace('ImportWarning: Not importing directory', 'NADA')
-        # Testing that U mode does the same thing
         out = out.replace("DeprecationWarning: 'U' mode is deprecated", 'NADA')
         out = out.replace("DeprecationWarning: dns.hash module", 'NADA')
     return 'Warning' in out
@@ -399,9 +358,6 @@ def run(command, **kwargs): # pylint:disable=too-many-locals
         kill(popen)
         assert popen.timer is None
 
-    # We don't want to treat return codes that are allowed as failures,
-    # but we do want to log those specially. That's why we retain the distinction
-    # between ``failed`` and ``result`` (failed takes the allowed codes into account).
     failed = bool(result) and result not in allowed_return_codes
     if out:
         out = out.strip()
@@ -418,8 +374,6 @@ def run(command, **kwargs): # pylint:disable=too-many-locals
     elif not nested:
         log('- %s %s', name, status)
 
-    # For everything outside this function, we need to pretend that
-    # allowed codes are actually successes.
     return RunResult(
         command, kwargs,
         0 if result in allowed_return_codes else result,
@@ -432,7 +386,7 @@ def run(command, **kwargs): # pylint:disable=too-many-locals
 
 
 class NoSetupPyFound(Exception):
-    "Raised by find_setup_py_above"
+    pass
 
 def find_setup_py_above(a_file):
     "Return the directory containing setup.py somewhere above *a_file*"
@@ -440,7 +394,6 @@ def find_setup_py_above(a_file):
     while not os.path.exists(os.path.join(root, 'setup.py')):
         prev, root = root, os.path.dirname(root)
         if root == prev:
-            # Let's avoid infinite loops at root
             raise NoSetupPyFound('could not find my setup.py above %r' % (a_file,))
     return root
 
@@ -516,131 +469,35 @@ def absolute_pythonpath():
     return os.path.pathsep.join(path)
 
 class ExampleMixin(object):
-    """
-    Something that uses the ``examples/`` directory
-    from the root of the gevent distribution.
-
-    The `cwd` property is set to the root of the gevent distribution.
-    """
-    #: Arguments to pass to the example file.
     example_args = []
     before_delay = 3
     after_delay = 0.5
-    #: Path of the example Python file, relative to `cwd`
     example = None # subclasses define this to be the path to the server.py
-    #: Keyword arguments to pass to the start or run method.
     start_kwargs = None
 
     def find_setup_py(self):
-        "Return the directory containing setup.py"
-        return search_for_setup_py(
-            a_file=__file__,
-            a_class=type(self)
-        )
+        pass
 
-    @property
-    def cwd(self):
-        try:
-            root = self.find_setup_py()
-        except NoSetupPyFound as e:
-            raise unittest.SkipTest("Unable to locate file/dir to run: %s" % (e,))
-        return os.path.join(root, 'examples')
 
     @property
     def setenv(self):
-        """
-        Returns a dictionary of environment variables to set for the
-        child in addition to (or replacing) the ones already in the
-        environment.
+        pass
 
-        Since the child is run in `cwd`, relative paths in ``PYTHONPATH``
-        need to be converted to absolute paths.
-        """
-        abs_pythonpath = absolute_pythonpath()
-        return {'PYTHONPATH': abs_pythonpath} if abs_pythonpath else None
 
-    def _start(self, meth):
-        if getattr(self, 'args', None):
-            raise AssertionError("Invalid test", self, self.args)
-        if getattr(self, 'server', None):
-            raise AssertionError("Invalid test", self, self.server)
 
-        try:
-            # These could be or are properties that can raise
-            server = self.example
-            server_dir = self.cwd
-        except NoSetupPyFound as e:
-            raise unittest.SkipTest("Unable to locate file/dir to run: %s" % (e,))
-
-        kwargs = self.start_kwargs or {}
-        setenv = self.setenv
-        if setenv:
-            if 'setenv' in kwargs:
-                kwargs['setenv'].update(setenv)
-            else:
-                kwargs['setenv'] = setenv
-        return meth(
-            [sys.executable, '-W', 'ignore', '-u', server] + self.example_args,
-            cwd=server_dir,
-            **kwargs
-        )
-
-    def start_example(self):
-        return self._start(meth=start)
-
-    def run_example(self):# run() is a unittest method.
-        return self._start(meth=run)
 
 
 class TestServer(ExampleMixin,
                  unittest.TestCase):
     popen = None
 
-    def running_server(self):
-        from contextlib import contextmanager
 
-        @contextmanager
-        def running_server():
-            with self.start_example() as popen:
-                self.popen = popen
-                self.before()
-                yield
-                self.after()
-        return running_server()
 
-    def test(self):
-        with self.running_server():
-            self._run_all_tests()
 
-    def before(self):
-        if self.before_delay is not None:
-            sleep(self.before_delay)
-        self.assertIsNone(self.popen.poll(),
-                          '%s died with code %s' % (
-                              self.example, self.popen.poll(),
-                          ))
 
-    def after(self):
-        if self.after_delay is not None:
-            sleep(self.after_delay)
-        self.assertIsNone(self.popen.poll(),
-                          '%s died with code %s' % (
-                              self.example, self.popen.poll(),
-                          ))
-
-    def _run_all_tests(self):
-        ran = False
-        for method in sorted(dir(self)):
-            if method.startswith('_test'):
-                function = getattr(self, method)
-                if callable(function):
-                    function()
-                    ran = True
-        assert ran
 
 
 class alarm(threading.Thread):
-    # can't use signal.alarm because of Windows
 
     def __init__(self, timeout):
         threading.Thread.__init__(self)

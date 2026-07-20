@@ -1,10 +1,4 @@
-# Copyright (c) 2009-2015 Denis Bilenko. See LICENSE for details.
-"""
-Event-loop hub.
-"""
 from __future__ import absolute_import, print_function
-# XXX: FIXME: Refactor to make this smaller
-# pylint:disable=too-many-lines
 from functools import partial as _functools_partial
 
 import sys
@@ -48,7 +42,6 @@ from gevent._hub_local import set_default_hub_class
 from gevent._greenlet_primitives import TrackedRawGreenlet
 from gevent._hub_primitives import WaitOperationsGreenlet
 
-# Export
 from gevent import _hub_primitives
 wait = _hub_primitives.wait_on_objects
 iwait = _hub_primitives.iwait_on_objects
@@ -60,8 +53,6 @@ from gevent.exceptions import HubDestroyed
 from gevent._waiter import Waiter
 
 
-# Need the real get_ident. We're imported early enough (by gevent/__init__.py)
-# that we can be sure nothing is monkey patched yet.
 get_thread_ident = __import__(thread_mod_name).get_ident
 MAIN_THREAD_IDENT = get_thread_ident() # XXX: Assuming import is done on the main thread.
 
@@ -106,15 +97,11 @@ def spawn_raw(function, *args, **kwargs):
     if not callable(function):
         raise TypeError("function must be callable")
 
-    # The hub is always the parent.
     hub = _get_hub_noargs()
     loop = hub.loop
 
     factory = TrackedRawGreenlet if GEVENT_CONFIG.track_greenlet_tree else RawGreenlet
 
-    # The callback class object that we use to run this doesn't
-    # accept kwargs (and those objects are heavily used, as well as being
-    # implemented twice in core.ppyx and corecffi.py) so do it with a partial
     if kwargs:
         function = _functools_partial(function, *args, **kwargs)
         g = factory(function, hub)
@@ -159,9 +146,6 @@ def sleep(seconds=0, ref=True):
         waiter.get()
     else:
         with loop.timer(seconds, ref=ref) as t:
-            # Sleeping is expected to be an "absolute" measure with
-            # respect to time.time(), not a relative measure, so it's
-            # important to update the loop's notion of now before we start
             loop.update_now()
             hub.wait(t)
 
@@ -206,47 +190,12 @@ def kill(greenlet, exception=GreenletExit):
     """
     if not greenlet.dead:
         if hasattr(greenlet, 'kill'):
-            # dealing with gevent.greenlet.Greenlet. Use it, especially
-            # to avoid allowing one to be switched to for the first time
-            # after it's been killed
             greenlet.kill(exception=exception, block=False)
         else:
             _get_hub_noargs().loop.run_callback(greenlet.throw, exception)
 
 
 class signal(object):
-    """
-    signal_handler(signalnum, handler, *args, **kwargs) -> object
-
-    Call the *handler* with the *args* and *kwargs* when the process
-    receives the signal *signalnum*.
-
-    The *handler* will be run in a new greenlet when the signal is
-    delivered.
-
-    This returns an object with the useful method ``cancel``, which,
-    when called, will prevent future deliveries of *signalnum* from
-    calling *handler*. It's best to keep the returned object alive
-    until you call ``cancel``.
-
-    .. note::
-
-        This may not operate correctly with ``SIGCHLD`` if libev child
-        watchers are used (as they are by default with
-        `gevent.os.fork`). See :mod:`gevent.signal` for a more
-        general purpose solution.
-
-    .. versionchanged:: 1.2a1
-
-        The ``handler`` argument is required to
-        be callable at construction time.
-
-    .. versionchanged:: 20.5.1
-       The ``cancel`` method now properly cleans up all native resources,
-       and drops references to all the arguments of this function.
-    """
-    # This is documented as a function, not a class,
-    # so we're free to change implementation details.
 
     greenlet_class = None
 
@@ -274,11 +223,6 @@ class signal(object):
     def cancel(self):
         if self.watcher is not None:
             self.watcher.stop()
-            # Must close the watcher at a deterministic time, otherwise
-            # when CFFI reclaims the memory, the native loop might still
-            # have some reference to it; if anything tries to touch it
-            # we can wind up writing to memory that is no longer valid,
-            # leading to a wide variety of crashes.
             self.watcher.close()
         self.watcher = None
         self.handler = None
@@ -287,13 +231,6 @@ class signal(object):
         self.hub = None
         self.greenlet_class = None
 
-    def _start(self):
-        # TODO: Maybe this should just be Greenlet.spawn()?
-        try:
-            greenlet = self.greenlet_class(self.handle)
-            greenlet.switch()
-        except: # pylint:disable=bare-except
-            self.hub.handle_error(None, *sys._exc_info()) # pylint:disable=no-member
 
     def handle(self):
         try:
@@ -329,99 +266,32 @@ def reinit(hub=None):
     .. warning:: See remarks in :func:`gevent.os.fork` about greenlets
        and event loop watchers in the child process.
     """
-    # Note the signature line in the docstring: hub is not a public param.
 
-    # The loop reinit function in turn calls libev's ev_loop_fork
-    # function.
     hub = _get_hub() if hub is None else hub
     if hub is None:
         return
 
-    # Note that we reinit the existing loop, not destroy it.
-    # See https://github.com/gevent/gevent/issues/200.
     hub.loop.reinit()
-    # libev's fork watchers are slow to fire because the only fire
-    # at the beginning of a loop; due to our use of callbacks that
-    # run at the end of the loop, that may be too late. The
-    # threadpool and resolvers depend on the fork handlers being
-    # run (specifically, the threadpool will fail in the forked
-    # child if there were any threads in it, which there will be
-    # if the resolver_thread was in use (the default) before the
-    # fork.)
-    #
-    # If the forked process wants to use the threadpool or
-    # resolver immediately (in a queued callback), it would hang.
-    #
-    # The below is a workaround. Fortunately, all of these
-    # methods are idempotent and can be called multiple times
-    # following a fork if the suddenly started working, or were
-    # already working on some platforms. Other threadpools and fork handlers
-    # will be called at an arbitrary time later ('soon')
     for obj in (hub._threadpool, hub._resolver, hub.periodic_monitoring_thread):
         getattr(obj, '_on_fork', lambda: None)()
 
-    # TODO: We'd like to sleep for a non-zero amount of time to force the loop to make a
-    # pass around before returning to this greenlet. That will allow any
-    # user-provided fork watchers to run. (Two calls are necessary.) HOWEVER, if
-    # we do this, certain tests that heavily mix threads and forking,
-    # like 2.7/test_threading:test_reinit_tls_after_fork, fail. It's not immediately clear
-    # why.
-    #sleep(0.00001)
-    #sleep(0.00001)
 
 
 class Hub(WaitOperationsGreenlet):
-    """
-    A greenlet that runs the event loop.
 
-    It is created automatically by :func:`get_hub`.
-
-    .. rubric:: Switching
-
-    Every time this greenlet (i.e., the event loop) is switched *to*,
-    if the current greenlet has a ``switch_out`` method, it will be
-    called. This allows a greenlet to take some cleanup actions before
-    yielding control. This method should not call any gevent blocking
-    functions.
-    """
-
-    #: If instances of these classes are raised into the event loop,
-    #: they will be propagated out to the main greenlet (where they will
-    #: usually be caught by Python itself)
     SYSTEM_ERROR = (KeyboardInterrupt, SystemExit, SystemError)
 
-    #: Instances of these classes are not considered to be errors and
-    #: do not get logged/printed when raised by the event loop.
     NOT_ERROR = (GreenletExit, SystemExit)
 
-    #: The size we use for our threadpool. Either use a subclass
-    #: for this, or change it immediately after creating the hub.
     threadpool_size = 10
 
-    # An instance of PeriodicMonitoringThread, if started.
     periodic_monitoring_thread = None
 
-    # The ident of the thread we were created in, which should be the
-    # thread that we run in.
     thread_ident = None
 
-    #: A string giving the name of this hub. Useful for associating hubs
-    #: with particular threads. Printed as part of the default repr.
-    #:
-    #: .. versionadded:: 1.3b1
     name = ''
 
-    # NOTE: We cannot define a class-level 'loop' attribute
-    # because that conflicts with the slot we inherit from the
-    # Cythonized-bases.
 
-    # This is the source for our 'minimal_ident' property. We don't use a
-    # IdentRegistry because we've seen some crashes having to do with
-    # clearing weak references on shutdown in Windows (see known_failures.py).
-    # This gives us slightly different semantics than a greenlet's minimal_ident
-    # (notably, there can be holes) but we never documented this object's minimal_ident,
-    # and there should be few enough hub's over the lifetime of a process so as not
-    # to matter much.
     _hub_counter = 0
 
     def __init__(self, loop=None, default=None):
@@ -432,9 +302,6 @@ class Hub(WaitOperationsGreenlet):
                 raise TypeError("Unexpected argument: default")
             self.loop = loop
         elif get_loop() is not None:
-            # Reuse a loop instance previously set by
-            # destroying a hub without destroying the associated
-            # loop. See #237 and #238.
             self.loop = get_loop()
         else:
             if default is None and self.thread_ident != MAIN_THREAD_IDENT:
@@ -450,26 +317,15 @@ class Hub(WaitOperationsGreenlet):
         Hub._hub_counter += 1
         self.minimal_ident = Hub._hub_counter
 
-    @Lazy
-    def ident_registry(self):
-        return IdentRegistry()
 
     @property
     def loop_class(self):
         return GEVENT_CONFIG.loop
 
-    @property
-    def backend(self):
-        return GEVENT_CONFIG.libev_backend
 
     @property
     def main_hub(self):
-        """
-        Is this the hub for the main thread?
-
-        .. versionadded:: 1.3b1
-        """
-        return self.thread_ident == MAIN_THREAD_IDENT
+        pass
 
     def __repr__(self):
         if self.loop is None:
@@ -492,14 +348,10 @@ class Hub(WaitOperationsGreenlet):
         return result + '>'
 
     def _normalize_exception(self, t, v, tb):
-        # Allow passing in all None if the caller doesn't have
-        # easy access to sys.exc_info()
         if (t, v, tb) == (None, None, None):
             t, v, tb = sys.exc_info()
 
         if isinstance(v, str):
-            # Cython can raise errors where the value is a plain string
-            # e.g., AttributeError, "_semaphore.Semaphore has no attr", <traceback>
             v = t(v)
 
         return t, v, tb
@@ -533,8 +385,6 @@ class Hub(WaitOperationsGreenlet):
         type, value, tb = self._normalize_exception(type, value, tb)
 
         if type is HubDestroyed:
-            # We must continue propagating this for it to properly
-            # exit.
             reraise(type, value, tb)
 
         if not issubclass(type, self.NOT_ERROR):
@@ -558,8 +408,6 @@ class Hub(WaitOperationsGreenlet):
         if current is self or current is self.parent or self.loop is None:
             self.parent.throw(type, value, tb)
         else:
-            # in case system error was handled and life goes on
-            # switch back to this greenlet as well
             cb = None
             try:
                 cb = self.loop.run_callback(current.switch)
@@ -573,33 +421,11 @@ class Hub(WaitOperationsGreenlet):
 
     @readproperty
     def exception_stream(self):
-        """
-        The stream to which exceptions will be written.
-        Defaults to ``sys.stderr`` unless assigned. Assigning a
-        false (None) value disables printing exceptions.
-
-        .. versionadded:: 1.2a1
-        """
-        # Unwrap any FileObjectThread we have thrown around sys.stderr
-        # (because it can't be used in the hub). Tricky because we are
-        # called in error situations when it's not safe to import.
-        # Be careful not to access sys if we're in the process of interpreter
-        # shutdown.
-        stderr = sys.stderr if sys else None # pylint:disable=using-constant-test
-        if type(stderr).__name__ == 'FileObjectThread':
-            stderr = stderr.io # pylint:disable=no-member
-        return stderr
+        pass
 
     def print_exception(self, context, t, v, tb):
-        # Python 3 does not gracefully handle None value or tb in
-        # traceback.print_exception() as previous versions did.
-        # pylint:disable=no-member
         errstream = self.exception_stream
         if not errstream: # pragma: no cover
-            # If the error stream is gone, such as when the sys dict
-            # gets cleared during interpreter shutdown,
-            # don't cause follow-on errors.
-            # See https://github.com/gevent/gevent/issues/1295
             return
 
         t, v, tb = self._normalize_exception(t, v, tb)
@@ -614,8 +440,6 @@ class Hub(WaitOperationsGreenlet):
             errstream.write(gmctime())
             errstream.write(' ' if context is not None else '\n')
         except: # pylint:disable=bare-except
-            # Possible not safe to import under certain
-            # error conditions in Python 2
             pass
 
         if context is not None:
@@ -648,30 +472,6 @@ class Hub(WaitOperationsGreenlet):
             finally:
                 loop.error_handler = None  # break the refcount cycle
 
-            # This function must never return, as it will cause
-            # switch() in the parent greenlet to return an unexpected
-            # value. This can show up as unexpected failures e.g.,
-            # from Waiters raising AssertionError or MulitpleWaiter
-            # raising invalid IndexError.
-            #
-            # It is still possible to kill this greenlet with throw.
-            # However, in that case switching to it is no longer safe,
-            # as switch will return immediately.
-            #
-            # Note that there's a problem with simply doing
-            # ``self.parent.throw()`` and never actually exiting this
-            # greenlet: The greenlet tends to stay alive. This is
-            # because throwing the exception captures stack frames
-            # (regardless of what we do with the argument) and those
-            # get saved. In addition to this object having
-            # ``gr_frame`` pointing to this method, which contains
-            # ``self``, which points to the parent, and both of which point to
-            # an internal thread state dict that points back to the current greenlet for the thread,
-            # which is likely to be the parent: a cycle.
-            #
-            # We can't have ``join()`` tell us to finish, because we
-            # need to be able to resume after this throw. The only way
-            # to dispose of the greenlet is to use ``self.destroy()``.
 
             debug = []
             if hasattr(loop, 'debug'):
@@ -681,18 +481,10 @@ class Hub(WaitOperationsGreenlet):
             self.parent.throw(LoopExit('This operation would block forever',
                                        self,
                                        debug))
-            # Execution could resume here if another blocking API call is made
-            # in the same thread and the hub hasn't been destroyed, so clean
-            # up anything left.
             debug = None
 
     def start_periodic_monitoring_thread(self):
         if self.periodic_monitoring_thread is None and GEVENT_CONFIG.monitor_thread:
-            # Note that it is possible for one real thread to
-            # (temporarily) wind up with multiple monitoring threads,
-            # if hubs are started and stopped within the thread. This shows up
-            # in the threadpool tests. The monitoring threads will eventually notice their
-            # hub object is gone.
             from gevent._monitor import PeriodicMonitoringThread
             from gevent.events import PeriodicMonitorThreadStartedEvent
             from gevent.events import notify_and_call_entry_points
@@ -734,22 +526,10 @@ class Hub(WaitOperationsGreenlet):
 
         try:
             try:
-                # Switch to the hub greenlet and let it continue.
-                # Since we're the parent greenlet of the hub, when it exits
-                # by `parent.throw(LoopExit)`, control will resume here.
-                # If the timer elapses, however, ``waiter.switch()`` is called and
-                # again control resumes here, but without an exception.
                 waiter.get()
             except LoopExit:
-                # Control will immediately be returned to this greenlet.
                 return True
         finally:
-            # Clean up as much junk as we can. There is a small cycle in the frames,
-            # and it won't be GC'd.
-            # this greenlet -> this frame
-            # this greenlet -> the exception that was thrown
-            # the exception that was thrown -> a bunch of other frames, including this frame.
-            # some frame calling self.run() -> self
             del waiter # this frame -> waiter -> self
             del self # this frame -> self
             if timeout is not None:
@@ -794,34 +574,18 @@ class Hub(WaitOperationsGreenlet):
             self._threadpool.kill()
             del self._threadpool
 
-        # Let the frame be cleaned up by causing the run() function to
-        # exit. This is the only way to guarantee that the hub itself
-        # and the main greenlet, if this was a secondary thread, get
-        # cleaned up. Otherwise there are likely to be reference
-        # cycles still around. We MUST do this before we destroy the
-        # loop; if we destroy the loop and then switch into the hub,
-        # things will go VERY, VERY wrong (because we will have destroyed
-        # the C datastructures in the middle of the C function that's
-        # using them; the best we can hope for is a segfault).
         try:
             self.throw(HubDestroyed(destroy_loop))
         except LoopExit:
-            # Expected.
             pass
         except GreenletError:
-            # Must be coming from a different thread.
-            # Note that python stack frames are likely to leak
-            # in this case.
             pass
 
         if destroy_loop:
             if get_loop() is self.loop:
-                # Don't let anyone try to reuse this
                 set_loop(None)
             self.loop.destroy()
         else:
-            # Store in case another hub is created for this
-            # thread.
             set_loop(self.loop)
 
         self.loop = None
@@ -830,22 +594,10 @@ class Hub(WaitOperationsGreenlet):
 
 
 
-    # XXX: We can probably simplify the resolver and threadpool properties.
 
-    @property
-    def resolver_class(self):
-        return GEVENT_CONFIG.resolver
 
-    def _get_resolver(self):
-        if self._resolver is None:
-            self._resolver = self.resolver_class(hub=self) # pylint:disable=not-callable
-        return self._resolver
 
-    def _set_resolver(self, value):
-        self._resolver = value
 
-    def _del_resolver(self):
-        self._resolver = None
 
     resolver = property(_get_resolver, _set_resolver, _del_resolver,
                         """
@@ -855,25 +607,9 @@ class Hub(WaitOperationsGreenlet):
                         """)
 
 
-    @property
-    def threadpool_class(self):
-        return GEVENT_CONFIG.threadpool
 
-    def _get_threadpool(self):
-        if self._threadpool is None:
-            # pylint:disable=not-callable
-            self._threadpool = self.threadpool_class(
-                self.threadpool_size,
-                hub=self,
-                idle_task_timeout=GEVENT_CONFIG.threadpool_idle_task_timeout
-            )
-        return self._threadpool
 
-    def _set_threadpool(self, value):
-        self._threadpool = value
 
-    def _del_threadpool(self):
-        self._threadpool = None
 
     threadpool = property(_get_threadpool, _set_threadpool, _del_threadpool,
                           """

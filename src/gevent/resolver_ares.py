@@ -1,8 +1,3 @@
-"""Backwards compatibility alias for :mod:`gevent.resolver.ares`.
-
-.. deprecated:: 1.3
-   Use :mod:`gevent.resolver.ares`
-"""
 import warnings
 warnings.warn(
     "gevent.resolver_ares is deprecated and will be removed in 1.5. "

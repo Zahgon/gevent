@@ -1,5 +1,3 @@
-"""Base class for implementing servers"""
-# Copyright (c) 2009-2012 Denis Bilenko. See LICENSE for details.
 from __future__ import print_function
 from __future__ import absolute_import
 from __future__ import division
@@ -20,15 +18,6 @@ from gevent._compat import xrange
 __all__ = ['BaseServer']
 
 
-# We define a helper function to handle closing the socket in
-# do_handle; We'd like to bind it to a kwarg to avoid *any* lookups at
-# all, but that's incompatible with the calling convention of
-# do_handle. On CPython, this is ~20% faster than creating and calling
-# a closure and ~10% faster than using a @staticmethod. (In theory, we
-# could create a closure only once in set_handle, to wrap self._handle,
-# but this is safer from a  backwards compat standpoint.)
-# we also avoid unpacking the *args tuple when calling/spawning this object
-# for a tiny improvement (benchmark shows a wash)
 def _handle_and_close_when_done(handle, close, args_tuple):
     try:
         return handle(*args_tuple)
@@ -37,76 +26,15 @@ def _handle_and_close_when_done(handle, close, args_tuple):
 
 
 class BaseServer(object):
-    """
-    An abstract base class that implements some common functionality for the servers in gevent.
 
-    :param listener: Either be an address that the server should bind
-        on or a :class:`gevent.socket.socket` instance that is already
-        bound (and put into listening mode in case of TCP socket).
-
-    :keyword handle: If given, the request handler. The request
-        handler can be defined in a few ways. Most commonly,
-        subclasses will implement a ``handle`` method as an
-        instance method. Alternatively, a function can be passed
-        as the ``handle`` argument to the constructor. In either
-        case, the handler can later be changed by calling
-        :meth:`set_handle`.
-
-        When the request handler returns, the socket used for the
-        request will be closed. Therefore, the handler must not return if
-        the socket is still in use (for example, by manually spawned greenlets).
-
-    :keyword spawn: If provided, is called to create a new
-        greenlet to run the handler. By default,
-        :func:`gevent.spawn` is used (meaning there is no
-        artificial limit on the number of concurrent requests). Possible values for *spawn*:
-
-        - a :class:`gevent.pool.Pool` instance -- ``handle`` will be executed
-          using :meth:`gevent.pool.Pool.spawn` only if the pool is not full.
-          While it is full, no new connections are accepted;
-        - :func:`gevent.spawn_raw` -- ``handle`` will be executed in a raw
-          greenlet which has a little less overhead then :class:`gevent.Greenlet` instances spawned by default;
-        - ``None`` -- ``handle`` will be executed right away, in the :class:`Hub` greenlet.
-          ``handle`` cannot use any blocking functions as it would mean switching to the :class:`Hub`.
-        - an integer -- a shortcut for ``gevent.pool.Pool(integer)``
-
-    .. versionchanged:: 1.1a1
-       When the *handle* function returns from processing a connection,
-       the client socket will be closed. This resolves the non-deterministic
-       closing of the socket, fixing ResourceWarnings under Python 3 and PyPy.
-    .. versionchanged:: 1.5
-       Now a context manager that returns itself and calls :meth:`stop` on exit.
-
-    """
-    # pylint: disable=too-many-instance-attributes,bare-except,broad-except
-
-    #: The number of seconds to sleep in case there was an error in accept() call.
-    #: For consecutive errors the delay will double until it reaches max_delay.
-    #: When accept() finally succeeds the delay will be reset to min_delay again.
     min_delay = 0.01
 
-    #: The maximum number of seconds to sleep in case there was an error in
-    #: accept() call.
     max_delay = 1
 
-    #: Sets the maximum number of consecutive accepts that a process may perform on
-    #: a single wake up. High values give higher priority to high connection rates,
-    #: while lower values give higher priority to already established connections.
-    #: Default is 100.
-    #:
-    #: Note that, in case of multiple working processes on the same
-    #: listening socket, it should be set to a lower value. (pywsgi.WSGIServer sets it
-    #: to 1 when ``environ["wsgi.multiprocess"]`` is true)
-    #:
-    #: This is equivalent to libuv's `uv_tcp_simultaneous_accepts
-    #: <http://docs.libuv.org/en/v1.x/tcp.html#c.uv_tcp_simultaneous_accepts>`_
-    #: value. Setting the environment variable UV_TCP_SINGLE_ACCEPT to a true value
-    #: (usually 1) changes the default to 1 (in libuv only; this does not affect gevent).
     max_accept = 100
 
     _spawn = Greenlet.spawn
 
-    #: the default timeout that we wait for the client connections to close in stop()
     stop_timeout = 1
 
     fatal_errors = (errno.EBADF, errno.EINVAL, errno.ENOTSOCK)
@@ -117,12 +45,6 @@ class BaseServer(object):
         self._watcher = None
         self._timer = None
         self._handle = None
-        # XXX: FIXME: Subclasses rely on the presence or absence of the
-        # `socket` attribute to determine whether we are open/should be opened.
-        # Instead, have it be None.
-        # XXX: In general, the state management here is confusing. Lots of stuff is
-        # deferred until the various ``set_`` methods are called, and it's not documented
-        # when it's safe to call those
         self.pool = None # can be set from ``spawn``; overrides self.full()
         try:
             self.set_listener(listener)
@@ -179,13 +101,9 @@ class BaseServer(object):
         else:
             raise TypeError("'handle' must be provided")
 
-    def _start_accepting_if_started(self, _event=None):
-        if self.started:
-            self.start_accepting()
 
     def start_accepting(self):
         if self._watcher is None:
-            # just stop watcher without creating a new one?
             self._watcher = self.loop.io(self.socket.fileno(), 1)
             self._watcher.start(self._do_read)
 
@@ -257,8 +175,6 @@ class BaseServer(object):
                     break
 
     def full(self): # pylint: disable=method-hidden
-        # If a Pool is given for to ``set_spawn`` (the *spawn* argument
-        # of the constructor) it will replace this method.
         return False
 
     def __repr__(self):
@@ -267,54 +183,14 @@ class BaseServer(object):
     def __str__(self):
         return '<%s %s>' % (type(self).__name__, self._formatinfo())
 
-    def _formatinfo(self):
-        if hasattr(self, 'socket'):
-            try:
-                fileno = self.socket.fileno()
-            except Exception as ex:
-                fileno = str(ex)
-            result = 'fileno=%s ' % fileno
-        else:
-            result = ''
-        try:
-            if isinstance(self.address, tuple) and len(self.address) == 2:
-                result += 'address=%s:%s' % self.address
-            else:
-                result += 'address=%s' % (self.address, )
-        except Exception as ex:
-            result += str(ex) or '<error>'
-
-        handle = self.__dict__.get('handle')
-        if handle is not None:
-            fself = getattr(handle, '__self__', None)
-            try:
-                if fself is self:
-                    # Checks the __self__ of the handle in case it is a bound
-                    # method of self to prevent recursively defined reprs.
-                    handle_repr = '<bound method %s.%s of self>' % (
-                        self.__class__.__name__,
-                        handle.__name__,
-                    )
-                else:
-                    handle_repr = repr(handle)
-
-                result += ' handle=' + handle_repr
-            except Exception as ex:
-                result += str(ex) or '<error>'
-
-        return result
 
     @property
     def server_host(self):
-        """IP address that the server is bound to (string)."""
-        if isinstance(self.address, tuple):
-            return self.address[0]
+        pass
 
     @property
     def server_port(self):
-        """Port that the server is bound to (an integer)."""
-        if isinstance(self.address, tuple):
-            return self.address[1]
+        pass
 
     def init_socket(self):
         """
@@ -326,9 +202,6 @@ class BaseServer(object):
         the accept loop.
         """
 
-    @property
-    def started(self):
-        return not self._stop_event.is_set()
 
     def start(self):
         """Start accepting the connections.
@@ -362,15 +235,7 @@ class BaseServer(object):
                 self.__dict__.pop('full', None)
                 if self.pool is not None:
                     self.pool._semaphore.unlink(self._start_accepting_if_started)
-                    # If the pool's semaphore had a notifier already started,
-                    # there's a reference cycle we're a part of
-                    # (self->pool->semaphere-hub callback->semaphore)
-                    # But we can't destroy self.pool, because self.stop()
-                    # calls this method, and then wants to join self.pool()
 
-    @property
-    def closed(self):
-        return not hasattr(self, 'socket')
 
     def stop(self, timeout=None):
         """
@@ -395,14 +260,7 @@ class BaseServer(object):
 
 
     def serve_forever(self, stop_timeout=None):
-        """Start the server if it hasn't been already started and wait until it's stopped."""
-        # add test that serve_forever exists on stop()
-        if not self.started:
-            self.start()
-        try:
-            self._stop_event.wait()
-        finally:
-            Greenlet.spawn(self.stop, timeout=stop_timeout).join()
+        pass
 
     def is_fatal_error(self, ex):
         return isinstance(ex, _socket.error) and ex.args[0] in self.fatal_errors
@@ -423,7 +281,6 @@ def _parse_address(address):
 
     if ((isinstance(address, string_types) and ':' not in address)
             or isinstance(address, integer_types)): # noqa (pep8 E129)
-        # Just a port
         return _socket.AF_INET6, ('', int(address))
 
     if not isinstance(address, string_types):

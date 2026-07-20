@@ -1,10 +1,3 @@
-# Copyright (c) 2018 gevent. See LICENSE for details.
-"""
-The standard library :mod:`time` module, but :func:`sleep` is
-gevent-aware.
-
-.. versionadded:: 1.3a2
-"""
 
 from __future__ import absolute_import
 
